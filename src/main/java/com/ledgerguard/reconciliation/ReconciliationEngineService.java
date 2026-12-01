@@ -1,0 +1,635 @@
+package com.ledgerguard.reconciliation;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.JournalEntryView;
+import com.ledgerguard.ledger.LedgerFacade;
+import com.ledgerguard.outbox.OutboxPublisher;
+import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.ResourceNotFoundException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+class ReconciliationEngineService implements ReconciliationFacade {
+
+    private static final BigDecimal CONFIDENCE_EXACT = new BigDecimal("1.0000");
+    private static final BigDecimal CONFIDENCE_FEE_ADJUSTED = new BigDecimal("0.9500");
+    private static final BigDecimal CONFIDENCE_FUZZY = new BigDecimal("0.8500");
+
+    private final SettlementBatchRepository batchRepository;
+    private final SettlementItemRepository itemRepository;
+    private final ReconciliationBreakRepository breakRepository;
+    private final SettlementCsvParser csvParser;
+    private final LedgerFacade ledgerFacade;
+    private final OutboxPublisher outboxPublisher;
+    private final AuditHelper auditHelper;
+    private final ObjectMapper objectMapper;
+    private final ReconciliationProperties properties;
+
+    @Override
+    @Transactional
+    public ReconciliationBatchSummary processCsvBatch(
+            String batchReference,
+            String sourceProvider,
+            byte[] csvContent,
+            String uploadedBy) {
+        String fileSha256 = sha256Hex(csvContent);
+        List<SettlementBatchItemInput> items = csvParser.parse(csvContent);
+        return processBatch(batchReference, sourceProvider, fileSha256, items, uploadedBy);
+    }
+
+    @Override
+    @Transactional
+    public ReconciliationBatchSummary processJsonBatch(
+            String batchReference,
+            String sourceProvider,
+            String payloadSha256,
+            List<SettlementBatchItemInput> items,
+            String uploadedBy) {
+        String resolvedSha = (payloadSha256 != null && !payloadSha256.isBlank())
+                ? payloadSha256.trim()
+                : computeJsonBatchSha256(items);
+        return processBatch(batchReference, sourceProvider, resolvedSha, items, uploadedBy);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ReconciliationBatchSummary getBatch(UUID batchId) {
+        SettlementBatchEntity batch = batchRepository.findById(batchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Settlement batch not found: " + batchId));
+        List<SettlementItemEntity> items = itemRepository.findByBatchIdOrderByRowNumberAsc(batchId);
+        List<ReconciliationBreakEntity> breaks = breakRepository.findByBatchIdOrderByCreatedAtAsc(batchId);
+        return toBatchSummary(batch, items, breaks);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ReconciliationBreakView> listBreaks(BreakStatus status) {
+        List<ReconciliationBreakEntity> breaks = (status != null)
+                ? breakRepository.findByStatusOrderByCreatedAtAsc(status)
+                : breakRepository.findAllByOrderByCreatedAtAsc();
+        if (breaks.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> itemIds = breaks.stream()
+                .map(ReconciliationBreakEntity::getSettlementItemId)
+                .collect(Collectors.toSet());
+        Map<UUID, SettlementItemEntity> itemsById = itemRepository.findByIdIn(itemIds).stream()
+                .collect(Collectors.toMap(SettlementItemEntity::getId, Function.identity()));
+        return breaks.stream()
+                .map(b -> toBreakView(b, itemsById.get(b.getSettlementItemId())))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ReconciliationBreakView getBreak(UUID breakId) {
+        return findBreakById(breakId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reconciliation break not found: " + breakId));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<ReconciliationBreakView> findBreakById(UUID breakId) {
+        if (breakId == null) {
+            return Optional.empty();
+        }
+        return breakRepository.findById(breakId).map(brk -> {
+            SettlementItemEntity item = itemRepository.findById(brk.getSettlementItemId())
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Settlement item not found: " + brk.getSettlementItemId()));
+            return toBreakView(brk, item);
+        });
+    }
+
+    @Override
+    @Transactional
+    public void transitionBreakStatus(UUID breakId, BreakStatus expectedCurrentStatus, BreakStatus newStatus) {
+        if (breakId == null || expectedCurrentStatus == null || newStatus == null) {
+            throw new IllegalArgumentException("breakId, expectedCurrentStatus, and newStatus must not be null");
+        }
+        ReconciliationBreakEntity brk = breakRepository.findByIdForUpdate(breakId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reconciliation break not found: " + breakId));
+
+        if (brk.getStatus() != expectedCurrentStatus) {
+            throw new ConflictException("Break " + breakId + " is in status " + brk.getStatus()
+                    + ", expected " + expectedCurrentStatus);
+        }
+        if (!isValidTransition(expectedCurrentStatus, newStatus)) {
+            throw new ConflictException("Invalid break status transition: "
+                    + expectedCurrentStatus + " -> " + newStatus);
+        }
+
+        brk.setStatus(newStatus);
+        if (newStatus == BreakStatus.RESOLVED || newStatus == BreakStatus.DISMISSED) {
+            brk.setResolvedAt(auditHelper.now());
+        } else {
+            brk.setResolvedAt(null);
+        }
+        breakRepository.save(brk);
+    }
+
+    private boolean isValidTransition(BreakStatus from, BreakStatus to) {
+        return switch (from) {
+            case OPEN -> to == BreakStatus.AI_TRIAGED || to == BreakStatus.DISMISSED;
+            case AI_TRIAGED -> to == BreakStatus.PENDING_APPROVAL || to == BreakStatus.DISMISSED;
+            case PENDING_APPROVAL ->
+                    to == BreakStatus.RESOLVED || to == BreakStatus.AI_TRIAGED || to == BreakStatus.DISMISSED;
+            case RESOLVED, DISMISSED -> false;
+        };
+    }
+
+    private ReconciliationBatchSummary processBatch(
+            String batchReference,
+            String sourceProvider,
+            String fileSha256,
+            List<SettlementBatchItemInput> rawInputs,
+            String uploadedBy) {
+        if (batchReference == null || batchReference.isBlank()) {
+            throw new IllegalArgumentException("batchReference must not be blank");
+        }
+        if (sourceProvider == null || sourceProvider.isBlank()) {
+            throw new IllegalArgumentException("sourceProvider must not be blank");
+        }
+        if (rawInputs == null || rawInputs.isEmpty()) {
+            throw new IllegalArgumentException("Settlement batch must contain at least one item");
+        }
+
+        String normalizedBatchRef = batchReference.trim();
+        String normalizedProvider = sourceProvider.trim();
+
+        if (batchRepository.existsByFileSha256(fileSha256)) {
+            throw new ConflictException("Duplicate settlement file detected (sha256=" + fileSha256 + ")");
+        }
+        if (batchRepository.existsByBatchReference(normalizedBatchRef)) {
+            throw new ConflictException("Settlement batch reference already exists: " + normalizedBatchRef);
+        }
+
+        Instant now = auditHelper.now();
+        String actor = (uploadedBy != null && !uploadedBy.isBlank())
+                ? uploadedBy.trim()
+                : auditHelper.currentActor();
+
+        SettlementBatchEntity batch = batchRepository.save(new SettlementBatchEntity(
+                normalizedBatchRef,
+                normalizedProvider,
+                fileSha256,
+                rawInputs.size(),
+                actor,
+                now
+        ));
+
+        List<SettlementItemEntity> items = new ArrayList<>(rawInputs.size());
+        Instant minSettledAt = rawInputs.get(0).settledAt();
+        Instant maxSettledAt = rawInputs.get(0).settledAt();
+
+        for (int i = 0; i < rawInputs.size(); i++) {
+            SettlementBatchItemInput input = rawInputs.get(i);
+            validateItemInput(input, i + 1);
+            if (input.settledAt().isBefore(minSettledAt)) {
+                minSettledAt = input.settledAt();
+            }
+            if (input.settledAt().isAfter(maxSettledAt)) {
+                maxSettledAt = input.settledAt();
+            }
+            String currency = (input.currency() == null || input.currency().isBlank())
+                    ? "INR"
+                    : input.currency().trim().toUpperCase(Locale.ROOT);
+            items.add(new SettlementItemEntity(
+                    batch.getId(),
+                    i + 1,
+                    input.externalReference().trim(),
+                    input.settledAmountPaise(),
+                    input.reportedFeePaise(),
+                    currency,
+                    input.settledAt(),
+                    input.rawNarration().trim()
+            ));
+        }
+        items = itemRepository.saveAll(items);
+
+        Instant searchFrom = minSettledAt.minus(properties.getSearchWindowHours(), ChronoUnit.HOURS);
+        Instant searchTo = maxSettledAt.plus(properties.getSearchWindowHours(), ChronoUnit.HOURS);
+        List<JournalEntryView> candidates = ledgerFacade.findEntriesForReconciliation(
+                EntryType.PAYMENT,
+                searchFrom,
+                searchTo
+        );
+
+        Map<String, JournalEntryView> candidatesByRef = new HashMap<>();
+        for (JournalEntryView candidate : candidates) {
+            candidatesByRef.put(normalizeRef(candidate.referenceId()), candidate);
+        }
+
+        Set<UUID> claimedJournalIds = new HashSet<>(itemRepository.findAllClaimedJournalEntryIds());
+        Set<String> previouslyMatchedRefs = new HashSet<>(itemRepository.findAllPreviouslyMatchedExternalReferences());
+
+        int exactCount = runPass1ExactMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
+        int feeAdjustedCount = runPass2FeeAdjustedMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
+        int fuzzyCount = runPass3FuzzyNarrationMatch(items, candidates, claimedJournalIds, previouslyMatchedRefs);
+        List<ReconciliationBreakEntity> breaks = classifyResidualBreaks(
+                batch.getId(),
+                items,
+                candidates,
+                candidatesByRef,
+                claimedJournalIds,
+                previouslyMatchedRefs,
+                now
+        );
+
+        itemRepository.saveAll(items);
+        if (!breaks.isEmpty()) {
+            breaks = breakRepository.saveAll(breaks);
+        }
+
+        batch.setMatchedExactCount(exactCount);
+        batch.setMatchedFeeAdjustedCount(feeAdjustedCount);
+        batch.setMatchedFuzzyCount(fuzzyCount);
+        batch.setBreakCount(breaks.size());
+        batch.setStatus(BatchStatus.COMPLETED);
+        batch.setCompletedAt(auditHelper.now());
+        batchRepository.save(batch);
+
+        ReconciliationBatchSummary summary = toBatchSummary(batch, items, breaks);
+        outboxPublisher.enqueue("RECONCILIATION_BATCH", batch.getId(), "ReconciliationBatchCompleted", summary);
+        return summary;
+    }
+
+    private int runPass1ExactMatch(
+            List<SettlementItemEntity> items,
+            Map<String, JournalEntryView> candidatesByRef,
+            Set<UUID> claimedJournalIds,
+            Set<String> matchedRefs) {
+        int matched = 0;
+        for (SettlementItemEntity item : items) {
+            if (item.getMatchStatus() != MatchStatus.UNMATCHED) {
+                continue;
+            }
+            String normRef = normalizeRef(item.getExternalReference());
+            JournalEntryView candidate = candidatesByRef.get(normRef);
+            if (candidate == null || claimedJournalIds.contains(candidate.id())) {
+                continue;
+            }
+            if (item.getSettledAmountPaise() == candidate.totalAmountPaise()) {
+                item.setMatchStatus(MatchStatus.MATCHED_EXACT);
+                item.setMatchedJournalEntryId(candidate.id());
+                item.setMatchConfidence(CONFIDENCE_EXACT);
+                item.setMatchNotes("Pass 1 exact match on referenceId and settledAmountPaise");
+                claimedJournalIds.add(candidate.id());
+                matchedRefs.add(normRef);
+                matched++;
+            }
+        }
+        return matched;
+    }
+
+    private int runPass2FeeAdjustedMatch(
+            List<SettlementItemEntity> items,
+            Map<String, JournalEntryView> candidatesByRef,
+            Set<UUID> claimedJournalIds,
+            Set<String> matchedRefs) {
+        int matched = 0;
+        for (SettlementItemEntity item : items) {
+            if (item.getMatchStatus() != MatchStatus.UNMATCHED) {
+                continue;
+            }
+            String normRef = normalizeRef(item.getExternalReference());
+            JournalEntryView candidate = candidatesByRef.get(normRef);
+            if (candidate == null || claimedJournalIds.contains(candidate.id())) {
+                continue;
+            }
+            long gross = candidate.totalAmountPaise();
+            long settled = item.getSettledAmountPaise();
+            if (isWithinFeeTolerance(gross, settled)) {
+                long shortfall = gross - settled;
+                long maxAllowed = maxFeeTolerancePaise(gross);
+                item.setMatchStatus(MatchStatus.MATCHED_FEE_ADJUSTED);
+                item.setMatchedJournalEntryId(candidate.id());
+                item.setMatchConfidence(CONFIDENCE_FEE_ADJUSTED);
+                item.setMatchNotes("Pass 2 fee-adjusted match: feeVariancePaise=" + shortfall
+                        + ", maxAllowedPaise=" + maxAllowed);
+                claimedJournalIds.add(candidate.id());
+                matchedRefs.add(normRef);
+                matched++;
+            }
+        }
+        return matched;
+    }
+
+    private int runPass3FuzzyNarrationMatch(
+            List<SettlementItemEntity> items,
+            List<JournalEntryView> candidates,
+            Set<UUID> claimedJournalIds,
+            Set<String> matchedRefs) {
+        int matched = 0;
+        Duration maxDelta = Duration.ofHours(properties.getFuzzyWindowHours());
+        List<JournalEntryView> sortedCandidates = candidates.stream()
+                .sorted(Comparator.comparingInt((JournalEntryView c) -> c.referenceId().length()).reversed())
+                .toList();
+
+        for (SettlementItemEntity item : items) {
+            if (item.getMatchStatus() != MatchStatus.UNMATCHED) {
+                continue;
+            }
+            JournalEntryView bestCandidate = findNarrationCandidate(
+                    item,
+                    sortedCandidates,
+                    claimedJournalIds,
+                    maxDelta
+            );
+            if (bestCandidate != null) {
+                long hoursDelta = Duration.between(bestCandidate.createdAt(), item.getSettledAt()).abs().toHours();
+                item.setMatchStatus(MatchStatus.MATCHED_FUZZY_WINDOW);
+                item.setMatchedJournalEntryId(bestCandidate.id());
+                item.setMatchConfidence(CONFIDENCE_FUZZY);
+                item.setMatchNotes("Pass 3 fuzzy narration match against referenceId=" + bestCandidate.referenceId()
+                        + ", timeDeltaHours=" + hoursDelta);
+                claimedJournalIds.add(bestCandidate.id());
+                matchedRefs.add(normalizeRef(item.getExternalReference()));
+                matchedRefs.add(normalizeRef(bestCandidate.referenceId()));
+                matched++;
+            }
+        }
+        return matched;
+    }
+
+    private JournalEntryView findNarrationCandidate(
+            SettlementItemEntity item,
+            List<JournalEntryView> sortedCandidates,
+            Set<UUID> claimedJournalIds,
+            Duration maxDelta) {
+        for (JournalEntryView candidate : sortedCandidates) {
+            if (claimedJournalIds.contains(candidate.id())) {
+                continue;
+            }
+            if (!narrationContainsReference(item.getRawNarration(), candidate.referenceId())) {
+                continue;
+            }
+            Duration delta = Duration.between(candidate.createdAt(), item.getSettledAt()).abs();
+            if (delta.compareTo(maxDelta) > 0) {
+                continue;
+            }
+            long gross = candidate.totalAmountPaise();
+            long settled = item.getSettledAmountPaise();
+            if (settled == gross || isWithinFeeTolerance(gross, settled)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private List<ReconciliationBreakEntity> classifyResidualBreaks(
+            UUID batchId,
+            List<SettlementItemEntity> items,
+            List<JournalEntryView> candidates,
+            Map<String, JournalEntryView> candidatesByRef,
+            Set<UUID> claimedJournalIds,
+            Set<String> matchedRefs,
+            Instant now) {
+        List<ReconciliationBreakEntity> breaks = new ArrayList<>();
+        Duration maxDelta = Duration.ofHours(properties.getFuzzyWindowHours());
+
+        for (SettlementItemEntity item : items) {
+            if (item.getMatchStatus() != MatchStatus.UNMATCHED) {
+                continue;
+            }
+            item.setMatchStatus(MatchStatus.BREAK);
+
+            String normExtRef = normalizeRef(item.getExternalReference());
+            JournalEntryView candidate = locateAnyCandidate(item, candidates, candidatesByRef);
+
+            BreakReason reason;
+            UUID candidateId = candidate != null ? candidate.id() : null;
+            long variancePaise = candidate != null
+                    ? item.getSettledAmountPaise() - candidate.totalAmountPaise()
+                    : item.getSettledAmountPaise();
+
+            if (matchedRefs.contains(normExtRef)
+                    || (candidate != null && claimedJournalIds.contains(candidate.id()))) {
+                reason = BreakReason.DUPLICATE_SETTLEMENT;
+                item.setMatchNotes("Break: duplicate settlement for already matched reference/entry");
+            } else if (candidate != null) {
+                boolean amountAcceptable = item.getSettledAmountPaise() == candidate.totalAmountPaise()
+                        || isWithinFeeTolerance(candidate.totalAmountPaise(), item.getSettledAmountPaise());
+                Duration delta = Duration.between(candidate.createdAt(), item.getSettledAt()).abs();
+                if (amountAcceptable && delta.compareTo(maxDelta) > 0) {
+                    reason = BreakReason.TIMESTAMP_OUT_OF_WINDOW;
+                    item.setMatchNotes("Break: timestamp delta " + delta.toHours() + "h exceeds "
+                            + properties.getFuzzyWindowHours() + "h window");
+                } else {
+                    reason = BreakReason.AMOUNT_MISMATCH_BEYOND_TOLERANCE;
+                    item.setMatchNotes("Break: variancePaise=" + variancePaise + " exceeds fee tolerance");
+                }
+            } else {
+                reason = BreakReason.MISSING_INTERNAL_ENTRY;
+                item.setMatchNotes("Break: no matching internal PAYMENT journal entry found");
+            }
+
+            breaks.add(new ReconciliationBreakEntity(
+                    batchId,
+                    item.getId(),
+                    candidateId,
+                    reason,
+                    variancePaise,
+                    now
+            ));
+        }
+        return breaks;
+    }
+
+    private JournalEntryView locateAnyCandidate(
+            SettlementItemEntity item,
+            List<JournalEntryView> candidates,
+            Map<String, JournalEntryView> candidatesByRef) {
+        String normExtRef = normalizeRef(item.getExternalReference());
+        JournalEntryView exact = candidatesByRef.get(normExtRef);
+        if (exact != null) {
+            return exact;
+        }
+        Optional<JournalEntryView> outsideWindow = ledgerFacade.findEntryByReferenceId(item.getExternalReference());
+        if (outsideWindow.isPresent()) {
+            return outsideWindow.get();
+        }
+        for (JournalEntryView candidate : candidates) {
+            if (narrationContainsReference(item.getRawNarration(), candidate.referenceId())) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private boolean isWithinFeeTolerance(long grossAmountPaise, long settledAmountPaise) {
+        if (settledAmountPaise <= 0 || settledAmountPaise >= grossAmountPaise) {
+            return false;
+        }
+        long shortfall = grossAmountPaise - settledAmountPaise;
+        return shortfall <= maxFeeTolerancePaise(grossAmountPaise);
+    }
+
+    private long maxFeeTolerancePaise(long grossAmountPaise) {
+        return (grossAmountPaise * properties.getFeeToleranceBps()) / 10_000L + properties.getFeeBufferPaise();
+    }
+
+    private boolean narrationContainsReference(String rawNarration, String referenceId) {
+        if (rawNarration == null || referenceId == null || referenceId.isBlank()) {
+            return false;
+        }
+        String upperNarration = rawNarration.toUpperCase(Locale.ROOT);
+        String upperRef = referenceId.trim().toUpperCase(Locale.ROOT);
+
+        int idx = 0;
+        while ((idx = upperNarration.indexOf(upperRef, idx)) >= 0) {
+            boolean leftBoundary = idx == 0 || !Character.isLetterOrDigit(upperNarration.charAt(idx - 1));
+            int endIdx = idx + upperRef.length();
+            boolean rightBoundary = endIdx == upperNarration.length()
+                    || !Character.isLetterOrDigit(upperNarration.charAt(endIdx));
+            if (leftBoundary && rightBoundary) {
+                return true;
+            }
+            idx += 1;
+        }
+
+        String alnumNarration = upperNarration.replaceAll("[^A-Z0-9]", "");
+        String alnumRef = upperRef.replaceAll("[^A-Z0-9]", "");
+        return alnumRef.length() >= 4 && alnumNarration.contains(alnumRef);
+    }
+
+    private String normalizeRef(String reference) {
+        return reference.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private void validateItemInput(SettlementBatchItemInput input, int rowNum) {
+        if (input == null) {
+            throw new IllegalArgumentException("Item at row " + rowNum + " must not be null");
+        }
+        if (input.externalReference() == null || input.externalReference().isBlank()) {
+            throw new IllegalArgumentException("externalReference must not be blank at row " + rowNum);
+        }
+        if (input.settledAmountPaise() <= 0) {
+            throw new IllegalArgumentException("settledAmountPaise must be positive at row " + rowNum);
+        }
+        if (input.reportedFeePaise() < 0) {
+            throw new IllegalArgumentException("reportedFeePaise must not be negative at row " + rowNum);
+        }
+        if (input.settledAt() == null) {
+            throw new IllegalArgumentException("settledAt must not be null at row " + rowNum);
+        }
+        if (input.rawNarration() == null || input.rawNarration().isBlank()) {
+            throw new IllegalArgumentException("rawNarration must not be blank at row " + rowNum);
+        }
+    }
+
+    private String computeJsonBatchSha256(List<SettlementBatchItemInput> items) {
+        try {
+            byte[] bytes = objectMapper.writeValueAsBytes(items);
+            return sha256Hex(bytes);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Failed to serialize JSON settlement batch for hashing", ex);
+        }
+    }
+
+    private String sha256Hex(byte[] bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
+        }
+    }
+
+    private ReconciliationBatchSummary toBatchSummary(
+            SettlementBatchEntity batch,
+            List<SettlementItemEntity> items,
+            List<ReconciliationBreakEntity> breaks) {
+        Map<UUID, SettlementItemEntity> itemsById = items.stream()
+                .collect(Collectors.toMap(SettlementItemEntity::getId, Function.identity()));
+
+        List<SettlementItemView> itemViews = items.stream()
+                .map(this::toItemView)
+                .toList();
+        List<ReconciliationBreakView> breakViews = breaks.stream()
+                .map(b -> toBreakView(b, itemsById.get(b.getSettlementItemId())))
+                .toList();
+
+        return new ReconciliationBatchSummary(
+                batch.getId(),
+                batch.getBatchReference(),
+                batch.getSourceProvider(),
+                batch.getFileSha256().trim(),
+                batch.getStatus(),
+                batch.getTotalRows(),
+                batch.getMatchedExactCount(),
+                batch.getMatchedFeeAdjustedCount(),
+                batch.getMatchedFuzzyCount(),
+                batch.getBreakCount(),
+                batch.getUploadedBy(),
+                batch.getCreatedAt(),
+                batch.getCompletedAt(),
+                itemViews,
+                breakViews
+        );
+    }
+
+    private SettlementItemView toItemView(SettlementItemEntity item) {
+        return new SettlementItemView(
+                item.getId(),
+                item.getRowNumber(),
+                item.getExternalReference(),
+                item.getSettledAmountPaise(),
+                item.getReportedFeePaise(),
+                item.getCurrency().trim(),
+                item.getSettledAt(),
+                item.getRawNarration(),
+                item.getMatchStatus(),
+                item.getMatchedJournalEntryId(),
+                item.getMatchConfidence(),
+                item.getMatchNotes()
+        );
+    }
+
+    private ReconciliationBreakView toBreakView(ReconciliationBreakEntity brk, SettlementItemEntity item) {
+        return new ReconciliationBreakView(
+                brk.getId(),
+                brk.getBatchId(),
+                brk.getSettlementItemId(),
+                item.getExternalReference(),
+                item.getSettledAmountPaise(),
+                item.getReportedFeePaise(),
+                item.getCurrency().trim(),
+                item.getSettledAt(),
+                item.getRawNarration(),
+                brk.getCandidateJournalEntryId(),
+                brk.getBreakReason(),
+                brk.getVariancePaise(),
+                brk.getStatus(),
+                brk.getCreatedAt(),
+                brk.getResolvedAt()
+        );
+    }
+}

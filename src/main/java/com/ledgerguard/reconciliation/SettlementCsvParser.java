@@ -1,0 +1,173 @@
+package com.ledgerguard.reconciliation;
+
+import org.springframework.stereotype.Component;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+@Component
+class SettlementCsvParser {
+
+    private static final List<String> REQUIRED_HEADERS = List.of(
+            "external_reference",
+            "settled_amount_paise",
+            "reported_fee_paise",
+            "currency",
+            "settled_at",
+            "raw_narration"
+    );
+
+    List<SettlementBatchItemInput> parse(byte[] csvBytes) {
+        if (csvBytes == null || csvBytes.length == 0) {
+            throw new IllegalArgumentException("Settlement CSV file must not be empty");
+        }
+
+        String content = new String(csvBytes, StandardCharsets.UTF_8);
+        if (content.startsWith("\uFEFF")) {
+            content = content.substring(1);
+        }
+
+        List<List<String>> rows = parseCsvRows(content);
+        if (rows.size() < 2) {
+            throw new IllegalArgumentException("Settlement CSV must contain a header row and at least one data row");
+        }
+
+        Map<String, Integer> headerIndex = mapHeaders(rows.get(0));
+        List<SettlementBatchItemInput> items = new ArrayList<>(rows.size() - 1);
+
+        for (int i = 1; i < rows.size(); i++) {
+            List<String> cols = rows.get(i);
+            int rowNum = i + 1;
+            if (cols.size() < headerIndex.size()) {
+                throw new IllegalArgumentException("CSV row " + rowNum + " has fewer columns than header");
+            }
+
+            String externalRef = requireNonBlank(cols.get(headerIndex.get("external_reference")), "external_reference", rowNum);
+            long settledAmountPaise = parseLong(cols.get(headerIndex.get("settled_amount_paise")), "settled_amount_paise", rowNum);
+            String feeRaw = cols.get(headerIndex.get("reported_fee_paise")).trim();
+            long reportedFeePaise = feeRaw.isEmpty() ? 0L : parseLong(feeRaw, "reported_fee_paise", rowNum);
+            String currencyRaw = cols.get(headerIndex.get("currency")).trim();
+            String currency = currencyRaw.isEmpty() ? "INR" : currencyRaw.toUpperCase(Locale.ROOT);
+            if (currency.length() != 3) {
+                throw new IllegalArgumentException("CSV row " + rowNum + " invalid currency: " + currency);
+            }
+            Instant settledAt = parseInstant(cols.get(headerIndex.get("settled_at")), rowNum);
+            String rawNarration = requireNonBlank(cols.get(headerIndex.get("raw_narration")), "raw_narration", rowNum);
+
+            items.add(new SettlementBatchItemInput(
+                    externalRef,
+                    settledAmountPaise,
+                    reportedFeePaise,
+                    currency,
+                    settledAt,
+                    rawNarration
+            ));
+        }
+        return items;
+    }
+
+    private Map<String, Integer> mapHeaders(List<String> headerCols) {
+        Map<String, Integer> indexMap = new HashMap<>();
+        for (int i = 0; i < headerCols.size(); i++) {
+            String normalized = headerCols.get(i).trim().toLowerCase(Locale.ROOT);
+            indexMap.put(normalized, i);
+        }
+        for (String required : REQUIRED_HEADERS) {
+            if (!indexMap.containsKey(required)) {
+                throw new IllegalArgumentException("Missing required CSV header column: " + required);
+            }
+        }
+        return indexMap;
+    }
+
+    private List<List<String>> parseCsvRows(String content) {
+        List<List<String>> rows = new ArrayList<>();
+        List<String> currentRow = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        boolean inQuotes = false;
+
+        for (int i = 0; i < content.length(); i++) {
+            char c = content.charAt(i);
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < content.length() && content.charAt(i + 1) == '"') {
+                        field.append('"');
+                        i++;
+                    } else {
+                        inQuotes = false;
+                    }
+                } else {
+                    field.append(c);
+                }
+            } else {
+                if (c == '"') {
+                    inQuotes = true;
+                } else if (c == ',') {
+                    currentRow.add(field.toString());
+                    field.setLength(0);
+                } else if (c == '\r') {
+                    // Handle CRLF cleanly by skipping \r and letting \n terminate the row
+                } else if (c == '\n') {
+                    currentRow.add(field.toString());
+                    field.setLength(0);
+                    if (!isBlankRow(currentRow)) {
+                        rows.add(currentRow);
+                    }
+                    currentRow = new ArrayList<>();
+                } else {
+                    field.append(c);
+                }
+            }
+        }
+
+        if (inQuotes) {
+            throw new IllegalArgumentException("Malformed CSV: unclosed quoted field");
+        }
+
+        if (field.length() > 0 || !currentRow.isEmpty()) {
+            currentRow.add(field.toString());
+            if (!isBlankRow(currentRow)) {
+                rows.add(currentRow);
+            }
+        }
+        return rows;
+    }
+
+    private boolean isBlankRow(List<String> row) {
+        return row.size() == 1 && row.get(0).isBlank();
+    }
+
+    private String requireNonBlank(String value, String fieldName, int rowNum) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("CSV row " + rowNum + " missing value for " + fieldName);
+        }
+        return value.trim();
+    }
+
+    private long parseLong(String value, String fieldName, int rowNum) {
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("CSV row " + rowNum + " invalid integer for " + fieldName + ": " + value);
+        }
+    }
+
+    private Instant parseInstant(String value, int rowNum) {
+        String trimmed = requireNonBlank(value, "settled_at", rowNum);
+        try {
+            return java.time.OffsetDateTime.parse(trimmed).toInstant();
+        } catch (DateTimeParseException ex) {
+            try {
+                return Instant.parse(trimmed);
+            } catch (DateTimeParseException ex2) {
+                throw new IllegalArgumentException("CSV row " + rowNum + " invalid ISO-8601 timestamp: " + trimmed);
+            }
+        }
+    }
+}

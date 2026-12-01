@@ -1,0 +1,276 @@
+package com.ledgerguard;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ledgerguard.ledger.AccountType;
+import com.ledgerguard.ledger.AccountView;
+import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.LedgerFacade;
+import com.ledgerguard.ledger.PostJournalCommand;
+import com.ledgerguard.ledger.PostedJournalResult;
+import com.ledgerguard.ledger.PostingCommand;
+import com.ledgerguard.ledger.PostingDirection;
+import com.ledgerguard.reconciliation.BreakReason;
+import com.ledgerguard.reconciliation.BreakStatus;
+import com.ledgerguard.reconciliation.MatchStatus;
+import com.ledgerguard.reconciliation.ReconciliationBatchSummary;
+import com.ledgerguard.reconciliation.ReconciliationBreakView;
+import com.ledgerguard.reconciliation.SettlementItemView;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Testcontainers
+class ReconciliationEngineIT {
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
+            .withDatabaseName("ledgerguard")
+            .withUsername("ledgerguard")
+            .withPassword("ledgerguard");
+
+    @DynamicPropertySource
+    static void registerDataSourceProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+    }
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private LedgerFacade ledgerFacade;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Test
+    void reconciles5RowCsvAcross3PassesClassifiesBreaksAndRejectsDuplicateFile() throws Exception {
+        AccountView gatewayAsset = ledgerFacade.createAccount(
+                "RECON-GW-" + UUID.randomUUID().toString().substring(0, 8),
+                "Gateway Receivable",
+                AccountType.ASSET,
+                "INR"
+        );
+        AccountView merchantLiability = ledgerFacade.createAccount(
+                "RECON-MERCH-" + UUID.randomUUID().toString().substring(0, 8),
+                "Merchant Payable",
+                AccountType.LIABILITY,
+                "INR"
+        );
+
+        PostedJournalResult pay1001 = postPayment("PAY-1001", 50_000L, gatewayAsset.id(), merchantLiability.id());
+        PostedJournalResult pay1002 = postPayment("PAY-1002", 100_000L, gatewayAsset.id(), merchantLiability.id());
+        PostedJournalResult pay1003 = postPayment("PAY-1003", 75_000L, gatewayAsset.id(), merchantLiability.id());
+        PostedJournalResult pay1004 = postPayment("PAY-1004", 200_000L, gatewayAsset.id(), merchantLiability.id());
+
+        Instant baseTime = pay1001.createdAt();
+        String csvContent = String.join("\n",
+                "external_reference,settled_amount_paise,reported_fee_paise,currency,settled_at,raw_narration",
+                "PAY-1001,50000,0,INR," + baseTime.plus(1, ChronoUnit.HOURS) + ",\"UPI/SETTLE/PAY-1001\"",
+                "PAY-1002,97640,2360,INR," + baseTime.plus(2, ChronoUnit.HOURS) + ",\"PG/SETTLE/PAY-1002/MDR+GST\"",
+                "UTR-99887766,75000,0,INR," + baseTime.plus(26, ChronoUnit.HOURS) + ",\"UPI/SETTLE/PAY-1003/HDFC\"",
+                "PAY-1004,150000,0,INR," + baseTime.plus(3, ChronoUnit.HOURS) + ",\"PG/SHORT/PAY-1004\"",
+                "PAY-GHOST-999,30000,0,INR," + baseTime.plus(4, ChronoUnit.HOURS) + ",\"UNKNOWN/SETTLE/PAY-GHOST-999\""
+        );
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "hdfc-settlement-2026-12-01.csv",
+                "text/csv",
+                csvContent.getBytes(StandardCharsets.UTF_8)
+        );
+
+        MvcResult uploadResult = mockMvc.perform(multipart("/api/v1/reconciliation/batches/upload")
+                        .file(file)
+                        .param("batchReference", "BATCH-HDFC-001")
+                        .param("sourceProvider", "HDFC_NODAL"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.totalRows").value(5))
+                .andExpect(jsonPath("$.matchedExactCount").value(1))
+                .andExpect(jsonPath("$.matchedFeeAdjustedCount").value(1))
+                .andExpect(jsonPath("$.matchedFuzzyCount").value(1))
+                .andExpect(jsonPath("$.breakCount").value(2))
+                .andReturn();
+
+        ReconciliationBatchSummary summary = objectMapper.readValue(
+                uploadResult.getResponse().getContentAsString(),
+                ReconciliationBatchSummary.class
+        );
+
+        List<SettlementItemView> items = summary.items();
+        assertThat(items).hasSize(5);
+
+        // Row 1: Pass 1 Exact
+        assertThat(items.get(0).matchStatus()).isEqualTo(MatchStatus.MATCHED_EXACT);
+        assertThat(items.get(0).matchedJournalEntryId()).isEqualTo(pay1001.journalEntryId());
+        assertThat(items.get(0).matchConfidence()).isEqualByComparingTo(new BigDecimal("1.0000"));
+
+        // Row 2: Pass 2 MDR+GST Fee Tolerance
+        assertThat(items.get(1).matchStatus()).isEqualTo(MatchStatus.MATCHED_FEE_ADJUSTED);
+        assertThat(items.get(1).matchedJournalEntryId()).isEqualTo(pay1002.journalEntryId());
+        assertThat(items.get(1).matchConfidence()).isEqualByComparingTo(new BigDecimal("0.9500"));
+
+        // Row 3: Pass 3 Fuzzy Narration + T+1 Drift
+        assertThat(items.get(2).matchStatus()).isEqualTo(MatchStatus.MATCHED_FUZZY_WINDOW);
+        assertThat(items.get(2).matchedJournalEntryId()).isEqualTo(pay1003.journalEntryId());
+        assertThat(items.get(2).matchConfidence()).isEqualByComparingTo(new BigDecimal("0.8500"));
+
+        // Row 4 & Row 5: Breaks
+        assertThat(items.get(3).matchStatus()).isEqualTo(MatchStatus.BREAK);
+        assertThat(items.get(4).matchStatus()).isEqualTo(MatchStatus.BREAK);
+
+        // Verify GET /batches/{batchId}
+        mockMvc.perform(get("/api/v1/reconciliation/batches/{batchId}", summary.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.batchReference").value("BATCH-HDFC-001"))
+                .andExpect(jsonPath("$.items.length()").value(5));
+
+        // Verify GET /breaks?status=OPEN
+        MvcResult breaksResult = mockMvc.perform(get("/api/v1/reconciliation/breaks")
+                        .param("status", "OPEN"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        List<ReconciliationBreakView> openBreaks = objectMapper.readValue(
+                breaksResult.getResponse().getContentAsString(),
+                objectMapper.getTypeFactory().constructCollectionType(List.class, ReconciliationBreakView.class)
+        );
+        assertThat(openBreaks).hasSize(2);
+
+        ReconciliationBreakView shortSettlementBreak = openBreaks.stream()
+                .filter(b -> "PAY-1004".equals(b.externalReference()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(shortSettlementBreak.breakReason()).isEqualTo(BreakReason.AMOUNT_MISMATCH_BEYOND_TOLERANCE);
+        assertThat(shortSettlementBreak.variancePaise()).isEqualTo(-50_000L);
+        assertThat(shortSettlementBreak.candidateJournalEntryId()).isEqualTo(pay1004.journalEntryId());
+        assertThat(shortSettlementBreak.status()).isEqualTo(BreakStatus.OPEN);
+
+        ReconciliationBreakView missingEntryBreak = openBreaks.stream()
+                .filter(b -> "PAY-GHOST-999".equals(b.externalReference()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(missingEntryBreak.breakReason()).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY);
+        assertThat(missingEntryBreak.variancePaise()).isEqualTo(30_000L);
+        assertThat(missingEntryBreak.candidateJournalEntryId()).isNull();
+        assertThat(missingEntryBreak.status()).isEqualTo(BreakStatus.OPEN);
+
+        // Verify outbox event enqueued in same transaction
+        Integer outboxCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = 'ReconciliationBatchCompleted'",
+                Integer.class,
+                summary.id()
+        );
+        assertThat(outboxCount).isEqualTo(1);
+
+        // Re-uploading the exact same CSV file must return 409 Conflict (file_sha256 duplicate protection)
+        MockMultipartFile duplicateFile = new MockMultipartFile(
+                "file",
+                "hdfc-settlement-duplicate.csv",
+                "text/csv",
+                csvContent.getBytes(StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/api/v1/reconciliation/batches/upload")
+                        .file(duplicateFile)
+                        .param("batchReference", "BATCH-HDFC-002")
+                        .param("sourceProvider", "HDFC_NODAL"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409));
+
+        // JSON settlement feed endpoint: test DUPLICATE_SETTLEMENT and TIMESTAMP_OUT_OF_WINDOW
+        PostedJournalResult pay1005 = postPayment("PAY-1005", 60_000L, gatewayAsset.id(), merchantLiability.id());
+        String jsonBatch = """
+                {
+                  "batchReference": "BATCH-RZP-JSON-001",
+                  "sourceProvider": "RAZORPAY_SETTLEMENT",
+                  "items": [
+                    {
+                      "externalReference": "PAY-1001",
+                      "settledAmountPaise": 50000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "DUP/PAY-1001"
+                    },
+                    {
+                      "externalReference": "UTR-LATE-1005",
+                      "settledAmountPaise": 60000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "NEFT/RAZORPAY/PAY-1005/LATE"
+                    }
+                  ]
+                }
+                """.formatted(
+                baseTime.plus(5, ChronoUnit.HOURS),
+                pay1005.createdAt().plus(60, ChronoUnit.HOURS)
+        );
+
+        MvcResult jsonResult = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonBatch))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.breakCount").value(2))
+                .andReturn();
+
+        ReconciliationBatchSummary jsonSummary = objectMapper.readValue(
+                jsonResult.getResponse().getContentAsString(),
+                ReconciliationBatchSummary.class
+        );
+        assertThat(jsonSummary.breaks())
+                .extracting(ReconciliationBreakView::breakReason)
+                .containsExactly(BreakReason.DUPLICATE_SETTLEMENT, BreakReason.TIMESTAMP_OUT_OF_WINDOW);
+    }
+
+    private PostedJournalResult postPayment(
+            String referenceId,
+            long amountPaise,
+            UUID debitAccountId,
+            UUID creditAccountId) {
+        return ledgerFacade.postJournalEntry(new PostJournalCommand(
+                referenceId,
+                "Payment " + referenceId,
+                EntryType.PAYMENT,
+                "test-suite",
+                List.of(
+                        new PostingCommand(debitAccountId, PostingDirection.DEBIT, amountPaise),
+                        new PostingCommand(creditAccountId, PostingDirection.CREDIT, amountPaise)
+                )
+        ));
+    }
+}
