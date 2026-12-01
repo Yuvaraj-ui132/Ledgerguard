@@ -54,3 +54,5 @@ ledgerguard:
     fuzzy-window-hours: 48
     fee-tolerance-bps: 300
     fee-buffer-paise: 500
+  triage:
+    ai-enabled: ${LEDGERGUARD_TRIAGE_AI_ENABLED:false}

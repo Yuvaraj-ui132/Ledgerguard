@@ -1,45 +1,186 @@
 # LedgerGuard
 
-Double-entry payment ledger, settlement reconciliation engine, and guardrailed AI triage system built as a **Spring Modulith** modular monolith on Java 21, Spring Boot, and PostgreSQL 16.
+**LedgerGuard** is a double-entry payment ledger, 3-pass settlement reconciliation engine, guardrailed Spring AI break-triage copilot, and tamper-evident audit system built as a **Spring Modulith** modular monolith on **Java 21**, **Spring Boot 3.4.13**, and **PostgreSQL 16**.
 
-## Architecture Modules (`com.ledgerguard`)
+---
 
-- `ingestion` — Idempotent payment API & raw event intake
-- `ledger` — Accounts, immutable journal entries, postings, and balance updates
-- `reconciliation` — Settlement batch upload & 3-pass matching engine
-- `triage` — Guardrailed AI break classification & PII redaction
-- `approval` — Maker-Checker workflow & RBAC
-- `outbox` — Transactional outbox & reliable event relay
-- `shared` — RFC 7807 `ProblemDetail` exception handler, security config, and audit helpers
+## Project Overview & Problem Statement
 
-## Prerequisites
+In high-volume payment processors and GCC fintech platforms, financial integrity breaks down across four common failure modes:
+1. **Floating-point rounding drift & silent partial writes** in mutable balance columns.
+2. **Database deadlocks and duplicate postings** under concurrent bidirectional transfers or retried webhooks.
+3. **Unreconciled bank/gateway settlements** where MDR + GST deductions, T+1 settlement drift, and cryptic bank narrations create manual ops backlogs.
+4. **Unconstrained LLM automation & insider tampering** where AI proposals or compromised operators can mutate ledger balances or rewrite audit history.
 
+LedgerGuard solves these at both the **application boundary** and the **PostgreSQL engine level**: every monetary movement is an integer-paise, zero-sum double-entry journal verified by a deferred PostgreSQL `CONSTRAINT TRIGGER`, AI triage proposals are read-only and gated by deterministic Java policy guardrails + Four-Eyes Maker-Checker sign-off, and every state mutation is sealed in an append-only SHA-256 hash chain.
+
+---
+
+## Architecture & Spring Modulith Module Map
+
+All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA entities and repositories are package-private; cross-module calls go solely through public facades/SPIs), verified by `ApplicationModules.of(LedgerGuardApplication.class).verify()`.
+
+```text
+                    +-------------------------------------------+
+                    |               ingestion                   |
+                    |  Idempotent REST API & SHA-256 Key Locks  |
+                    +-----+-------------------------------+-----+
+                          |                               |
+                          v                               v
++------------------+    +-------------------+    +-------------------+
+|  reconciliation  +--->|      ledger       +--->|      outbox       |
+| 3-Pass CSV/JSON  |    | Double-Entry Core |    | SKIP LOCKED Relay |
+|  Matching Engine |    | & UUID Row Locks  |    +-------------------+
++--------+---------+    +---------+---------+              ^
+         ^                        |                        |
+         |                        +------------------------+
+         |                        | (AuditRecorder / TrialBalanceProvider)
++--------+---------+              v
+|      triage      |    +-------------------+
+| Spring AI + Tool +--->|       audit       |
+| Policy Guardrails|    | SHA-256 Hash Chain|
++--------+---------+    +-------------------+
+         ^                        ^
+         |                        |
++--------+------------------------+---------+
+|                 approval                  |
+|   Maker-Checker & Four-Eyes Enforcement   |
++-------------------------------------------+
+
+  [shared (OPEN)] -> JWT HS256 RBAC, RFC 7807 ProblemDetail, AuditHelper
+```
+
+| Module | Visibility & Role | Flyway Migrations |
+| :--- | :--- | :--- |
+| `shared` | `OPEN` kernel: HMAC-SHA256 JWT filter, RBAC `SecurityFilterChain`, RFC 7807 `GlobalExceptionHandler`, `AuditHelper` | — |
+| `ledger` | Chart of accounts, immutable `POSTED` journals, canonical UUID locking, overdraft guard, `TrialBalanceProvider` | `V1`, `V2` |
+| `ingestion` | Idempotent `/api/v1/accounts`, `/journals`, `/payments` with SHA-256 canonical hashing + `FOR UPDATE` key locking | `V1` |
+| `outbox` | `Propagation.MANDATORY` outbox enqueue + `@Scheduled` `FOR UPDATE SKIP LOCKED` relay (5-retry backoff to `DEAD_LETTER`) | `V1` |
+| `reconciliation` | CSV/JSON batch ingestion (`file_sha256` dedup), 3-pass matching engine, deterministic break classification | `V3` |
+| `triage` | PII redaction, read-only `@Tool` investigation, Spring AI `ChatClient` / offline fallback, 5 deterministic guardrails | `V4` |
+| `approval` | Maker submission, Checker decision, Four-Eyes segregation of duties, atomic `ADJUSTMENT` posting | `V4` |
+| `audit` | Append-only SHA-256 hash-chained `audit_chain_events`, chain integrity walk, real-time trial-balance summary | `V5` |
+
+---
+
+## Key Engineering Invariants & Security Controls
+
+### 1. Double-Entry Zero-Sum Invariant & Overdraft Guard (`V1`, `V2`)
+- **Integer Paise Representation:** All monetary amounts are stored as `BIGINT` paise (`amount_paise > 0`), eliminating floating-point rounding error.
+- **PostgreSQL Deferred Constraint Trigger (`V1`):** `trg_enforce_journal_entry_balance` (`DEFERRABLE INITIALLY DEFERRED` on `journal_postings`) executes at `COMMIT` and rejects any transaction with `< 2` postings or `SUM(DEBIT) <> SUM(CREDIT)`.
+- **Debit/Credit Normal Semantics & Overdraft Guard (`V2`):** `ASSET`/`EXPENSE` accounts increase on `DEBIT`; `LIABILITY`/`REVENUE`/`CLEARING` increase on `CREDIT`. `ASSET` accounts reject negative balances (`422 Unprocessable Entity`) unless `allow_overdraft = true`.
+
+### 2. Deadlock-Free Concurrency via Canonical Lock Ordering
+- Before updating balances, `LedgerService.postJournalEntry` extracts all `accountId`s, sorts them in **ascending UUID order**, and acquires `PESSIMISTIC_WRITE` row locks in one deterministic query (`ORDER BY a.id ASC`).
+- Concurrent `audit_chain_events` appends serialize cleanly at transaction tail using PostgreSQL's `pg_advisory_xact_lock(hashtext('ledgerguard_audit_chain'))` with zero circular lock waits.
+
+### 3. Idempotent Ingestion & Atomic Transactional Outbox
+- `POST /api/v1/journals` and `POST /api/v1/payments` require an `Idempotency-Key` header, canonicalize the JSON request to a SHA-256 hex digest, and execute PostgreSQL `INSERT ... ON CONFLICT DO NOTHING` followed by `SELECT ... FOR UPDATE`.
+  - Identical key + matching hash → replays stored `201` JSON without touching the ledger.
+  - Identical key + modified payload → returns `409 Conflict` (`ProblemDetail`).
+- Domain events (`JournalEntryPosted`, `ReconciliationBatchCompleted`, `BreakAdjustmentApproved`) are written to `outbox_events` inside the **same `@Transactional` boundary** (`Propagation.MANDATORY`) and polled in batches of 50 with `FOR UPDATE SKIP LOCKED`.
+
+### 4. 3-Pass Settlement Reconciliation Engine (`V3`)
+Sequential deterministic matching within a configurable ±72h search window (excluding already-claimed `journal_entry_id`s):
+1. **Pass 1 (`MATCHED_EXACT`, `1.0000`):** Exact case-insensitive `external_reference` and `settled_amount_paise == totalAmountPaise`.
+2. **Pass 2 (`MATCHED_FEE_ADJUSTED`, `0.9500`):** Exact reference with short-settlement within MDR + GST tolerance (`<= 300 bps + 500 paise` buffer by default).
+3. **Pass 3 (`MATCHED_FUZZY_WINDOW`, `0.8500`):** Normalized narration substring match within `48h` timestamp drift and exact or fee-tolerant amount.
+4. **Residual Break Classification:** Unmatched rows become `OPEN` breaks classified as `DUPLICATE_SETTLEMENT`, `AMOUNT_MISMATCH_BEYOND_TOLERANCE`, `TIMESTAMP_OUT_OF_WINDOW`, or `MISSING_INTERNAL_ENTRY`. Duplicate file uploads (`file_sha256`) are rejected with `409 Conflict`.
+
+### 5. Guardrailed Spring AI Copilot & Four-Eyes Maker-Checker (`V4`)
+- **Read-Only AI Tools & PII Redaction:** `PiiRedactor` masks emails, PANs, and 10–16 digit card/account numbers before prompts reach `ChatClient`; `TriageInvestigationTools` exposes only read methods.
+- **5 Post-Model Deterministic Policy Guardrails (`TriagePolicyGuardrailService`):**
+  1. Zero direct ledger mutation (AI only persists `break_triage_proposals`).
+  2. Account existence & distinct debit/credit validation via `LedgerFacade.listAccounts()`.
+  3. Variance cap: `adjustmentAmountPaise <= |break.variancePaise|` (else `BLOCKED_BY_GUARDRAIL`).
+  4. High-value threshold: `> 500_000` paise (₹5,000.00) flagged as `REQUIRES_SENIOR_APPROVAL`.
+  5. Low confidence (`< 0.70`): forced to `ESCALATE_MANUAL_INVESTIGATION` + `BLOCKED_BY_GUARDRAIL`.
+- **Four-Eyes Approval & Anti-Spoofing:** Blocked/escalation proposals cannot be submitted (`422`); Maker and Checker must be distinct operators (`422` on self-approval); `ApprovalController` binds Maker/Checker identities to the authenticated JWT `sub` claim and throws `403 Forbidden` on any mismatch.
+
+### 6. Stateless HMAC-SHA256 JWT RBAC & Hash-Chained Audit Trail (`V5`)
+- **Zero-Trust JWT Auth:** Custom `JwtTokenService` + `JwtAuthenticationFilter` validates HS256 signatures in constant time with issuer and expiration checks; filter-level `401` and `403` errors render as RFC 7807 `ProblemDetail`.
+- **Tamper-Evident Audit Chain (`audit_chain_events`):**
+  - Links each event via `record_hash = SHA256(sequence_number | previous_hash | payload_sha256 | actor_id | occurred_at)` (microsecond-truncated UTC).
+  - Protected by PostgreSQL trigger `trg_prevent_audit_chain_mutation` (`BEFORE UPDATE OR DELETE`).
+  - `GET /api/v1/audit/verify-integrity` walks the entire chain and pinpoints `CHAIN_COMPROMISED` at the exact corrupted `sequence_number`.
+  - `GET /api/v1/audit/summary` reports real-time trial-balance totals, accounting equation balance (`assets + expenses == liabilities + equity + revenue + clearing`), and chain validity.
+
+---
+
+## REST API Reference
+
+| Method | Path | Required JWT Role(s) | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/actuator/health`, `/actuator/info` | Public (`permitAll`) | Liveness/readiness & app info |
+| `GET` | `/swagger-ui.html`, `/v3/api-docs/**` | Public (`permitAll`) | OpenAPI 3 specification & Swagger UI |
+| `POST` | `/api/v1/accounts` | `INGESTION`, `ADMIN` | Create a ledger account (`ASSET`, `LIABILITY`, `REVENUE`, `EXPENSE`, `CLEARING`) |
+| `POST` | `/api/v1/journals` | `INGESTION`, `ADMIN` | Idempotently post a multi-leg balanced journal entry (`Idempotency-Key` required) |
+| `POST` | `/api/v1/payments` | `INGESTION`, `ADMIN` | Idempotently capture a 2-leg `PAYMENT` journal (`Idempotency-Key` required) |
+| `GET` | `/api/v1/accounts`, `/api/v1/accounts/{id}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | List or inspect ledger accounts and live balances |
+| `POST` | `/api/v1/reconciliation/batches/upload` | `OPS_MAKER`, `ADMIN` | Upload CSV settlement batch and execute 3-pass matching engine |
+| `POST` | `/api/v1/reconciliation/batches` | `OPS_MAKER`, `ADMIN` | Ingest JSON settlement batch and execute 3-pass matching engine |
+| `GET` | `/api/v1/reconciliation/batches/{batchId}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Inspect batch match counts, settlement items, and breaks |
+| `GET` | `/api/v1/reconciliation/breaks?status=OPEN` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Query reconciliation breaks (optionally filtered by `BreakStatus`) |
+| `POST` | `/api/v1/triage/breaks/{breakId}` | `OPS_MAKER`, `ADMIN` | Run guardrailed AI break triage (`OPEN` → `AI_TRIAGED`) |
+| `POST` | `/api/v1/approvals` | `OPS_MAKER`, `ADMIN` | Submit validated proposal for Checker review (`PENDING_APPROVAL`) |
+| `POST` | `/api/v1/approvals/{approvalId}/decision` | `OPS_CHECKER`, `ADMIN` | Checker `APPROVE` (posts `ADJUSTMENT` + resolves break) or `REJECT` |
+| `GET` | `/api/v1/approvals?status=PENDING_CHECKER` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | List maker-checker approval requests |
+| `GET` | `/api/v1/audit/events` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Paginated view of append-only hash-chained audit events |
+| `GET` | `/api/v1/audit/verify-integrity` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Walk SHA-256 audit chain and detect tampering |
+| `GET` | `/api/v1/audit/summary` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Real-time ledger trial-balance equation & audit-chain summary |
+
+---
+
+## Verified Test Suite & Invariants
+
+All **14 tests across 8 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn test` against real **Testcontainers PostgreSQL 16** (`postgres:16-alpine`) and **Hibernate `ddl-auto=validate`**:
+
+| Test Class | Tests | Verified Invariants |
+| :--- | :---: | :--- |
+| `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
+| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V5` clean execution; PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
+| `IdempotencyAndOutboxIT` | 2 | Idempotent `201` replay with reordered JSON keys, `409 Conflict` on mutated payload with same `Idempotency-Key`, `PENDING` outbox row persistence, `422` overdraft guard, and `/payments`. |
+| `ConcurrentDeadlockStressIT` | 1 | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) succeed **100/100** with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
+| `ReconciliationEngineIT` | 1 | 5-row CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (MDR + GST `MATCHED_FEE_ADJUSTED`), Pass 3 (bank narration + 26h drift `MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch `DUPLICATE_SETTLEMENT` / `TIMESTAMP_OUT_OF_WINDOW`. |
+| `TriagePolicyGuardrailServiceTest` | 3 | Unit verification of `< 0.70` low-confidence forced escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and hallucinated account UUID rejection. |
+| `TriageAndMakerCheckerIT` | 1 | Guardrail block on `999_999` paise proposal (`422` on approval submit), valid `50_000` paise fee proposal, Four-Eyes self-approval rejection (`422`), distinct Checker approval posting `ADJUSTMENT` journal + `RESOLVED` break + `BreakAdjustmentApproved` outbox event. |
+| `AuditChainTamperIT` | 1 | `401` on missing/expired JWTs, `403` RBAC enforcement, `403` Maker/Checker JWT `sub` anti-spoofing, `/api/v1/audit/summary` trial-balance check, PostgreSQL trigger blocking direct `UPDATE`, and `/api/v1/audit/verify-integrity` catching tampered row at `firstCorruptedSequence=2` (`CHAIN_COMPROMISED`). |
+
+---
+
+## Local Quickstart & Configuration
+
+### Prerequisites
 - **Java 21 (LTS)**
-- **Maven 3.9+** (or Maven Wrapper if configured)
-- **Docker** (for PostgreSQL 16 and Testcontainers integration tests)
+- **Maven 3.9+**
+- **Docker** (required for PostgreSQL 16 and Testcontainers integration tests)
 
-## Local Setup & Run
+### Setup & Verification
 
 1. **Create your local environment file:**
    ```bash
    cp .env.example .env
    ```
 
-2. **Start PostgreSQL 16:**
-   ```bash
-   docker compose up -d
-   ```
-
-3. **Run verification tests (Spring Modulith + Testcontainers PostgreSQL):**
+2. **Run the full test suite (spins up Testcontainers PostgreSQL 16 automatically):**
    ```bash
    mvn test
    ```
 
-4. **Run the application:**
+3. **Start local PostgreSQL 16 and run the Spring Boot application:**
    ```bash
+   docker compose up -d
    mvn spring-boot:run
    ```
 
-5. **Inspect API & Health Endpoints:**
+4. **Check Health & API Docs:**
    - Health check: `http://localhost:8080/actuator/health`
    - Swagger UI: `http://localhost:8080/swagger-ui.html`
+
+5. **Optional Live OpenAI Triage Mode:**
+   By default, `ledgerguard.triage.ai-enabled=false` and `spring.ai.model.chat=none` use the deterministic offline `TriageModelClient`. To enable live Spring AI `ChatClient` tool-calling:
+   ```bash
+   export SPRING_AI_CHAT_MODEL=openai
+   export OPENAI_API_KEY=sk-...
+   export LEDGERGUARD_TRIAGE_AI_ENABLED=true
+   ```
