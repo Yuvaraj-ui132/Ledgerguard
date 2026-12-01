@@ -23,9 +23,13 @@ buildNumber.properties
 .DS_Store
 Thumbs.db
 
-# Environment & Logs
+# Environment, Keys & Logs
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.jks
 *.log
 output.txt
