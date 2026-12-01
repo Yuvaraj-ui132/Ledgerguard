@@ -1,0 +1,200 @@
+package com.ledgerguard.approval;
+
+import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.LedgerFacade;
+import com.ledgerguard.ledger.PostJournalCommand;
+import com.ledgerguard.ledger.PostedJournalResult;
+import com.ledgerguard.ledger.PostingCommand;
+import com.ledgerguard.ledger.PostingDirection;
+import com.ledgerguard.outbox.OutboxPublisher;
+import com.ledgerguard.reconciliation.BreakStatus;
+import com.ledgerguard.reconciliation.ReconciliationFacade;
+import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.BusinessRuleViolationException;
+import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.ResourceNotFoundException;
+import com.ledgerguard.triage.BreakTriageProposalView;
+import com.ledgerguard.triage.GuardrailStatus;
+import com.ledgerguard.triage.ProposedAction;
+import com.ledgerguard.triage.TriageFacade;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+class ApprovalService implements ApprovalFacade {
+
+    private final AdjustmentApprovalRepository approvalRepository;
+    private final TriageFacade triageFacade;
+    private final ReconciliationFacade reconciliationFacade;
+    private final LedgerFacade ledgerFacade;
+    private final OutboxPublisher outboxPublisher;
+    private final AuditHelper auditHelper;
+
+    @Override
+    @Transactional
+    public AdjustmentApprovalView submitForApproval(UUID proposalId, String makerUserId, String makerComment) {
+        if (proposalId == null) {
+            throw new IllegalArgumentException("proposalId must not be null");
+        }
+        if (makerUserId == null || makerUserId.isBlank()) {
+            throw new IllegalArgumentException("makerUserId must not be blank");
+        }
+
+        BreakTriageProposalView proposal = triageFacade.findProposalById(proposalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Triage proposal not found: " + proposalId));
+
+        if (proposal.guardrailStatus() == GuardrailStatus.BLOCKED_BY_GUARDRAIL
+                || proposal.proposedAction() == ProposedAction.ESCALATE_MANUAL_INVESTIGATION) {
+            throw new BusinessRuleViolationException(
+                    "Proposal " + proposalId + " cannot be submitted for approval (guardrailStatus="
+                            + proposal.guardrailStatus() + ", action=" + proposal.proposedAction() + ")"
+            );
+        }
+
+        if (approvalRepository.existsByProposalId(proposalId)) {
+            throw new ConflictException("Approval request already exists for proposal " + proposalId);
+        }
+
+        reconciliationFacade.transitionBreakStatus(
+                proposal.breakId(),
+                BreakStatus.AI_TRIAGED,
+                BreakStatus.PENDING_APPROVAL
+        );
+
+        AdjustmentApprovalEntity saved = approvalRepository.save(new AdjustmentApprovalEntity(
+                proposalId,
+                proposal.breakId(),
+                makerUserId.trim(),
+                makerComment,
+                auditHelper.now()
+        ));
+        return toView(saved);
+    }
+
+    @Override
+    @Transactional
+    public AdjustmentApprovalView decide(
+            UUID approvalId,
+            String checkerUserId,
+            ApprovalDecision decision,
+            String checkerComment) {
+        if (approvalId == null) {
+            throw new IllegalArgumentException("approvalId must not be null");
+        }
+        if (checkerUserId == null || checkerUserId.isBlank()) {
+            throw new IllegalArgumentException("checkerUserId must not be blank");
+        }
+        if (decision == null) {
+            throw new IllegalArgumentException("decision must not be null");
+        }
+
+        AdjustmentApprovalEntity approval = approvalRepository.findByIdForUpdate(approvalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Approval request not found: " + approvalId));
+
+        if (approval.getStatus() != ApprovalStatus.PENDING_CHECKER) {
+            throw new ConflictException(
+                    "Approval " + approvalId + " is already in terminal status " + approval.getStatus()
+            );
+        }
+
+        String normalizedChecker = checkerUserId.trim();
+        if (normalizedChecker.equalsIgnoreCase(approval.getMakerUserId().trim())) {
+            throw new BusinessRuleViolationException("Maker and Checker must be distinct operators");
+        }
+
+        BreakTriageProposalView proposal = triageFacade.findProposalById(approval.getProposalId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Triage proposal not found: " + approval.getProposalId()));
+
+        approval.setCheckerUserId(normalizedChecker);
+        approval.setCheckerComment(checkerComment);
+        approval.setDecidedAt(auditHelper.now());
+
+        if (decision == ApprovalDecision.APPROVE) {
+            if (proposal.guardrailStatus() == GuardrailStatus.BLOCKED_BY_GUARDRAIL
+                    || !proposal.proposedAction().requiresJournalPosting()) {
+                throw new BusinessRuleViolationException(
+                        "Blocked or non-posting proposal cannot be approved for ledger posting"
+                );
+            }
+
+            PostedJournalResult posted = ledgerFacade.postJournalEntry(new PostJournalCommand(
+                    "ADJ-" + approval.getBreakId(),
+                    "Approved break adjustment (" + proposal.proposedAction() + ") for break "
+                            + approval.getBreakId() + " [approvalId=" + approval.getId() + "]",
+                    EntryType.ADJUSTMENT,
+                    normalizedChecker,
+                    List.of(
+                            new PostingCommand(
+                                    proposal.debitAccountId(),
+                                    PostingDirection.DEBIT,
+                                    proposal.adjustmentAmountPaise()
+                            ),
+                            new PostingCommand(
+                                    proposal.creditAccountId(),
+                                    PostingDirection.CREDIT,
+                                    proposal.adjustmentAmountPaise()
+                            )
+                    )
+            ));
+
+            approval.setStatus(ApprovalStatus.APPROVED_AND_POSTED);
+            approval.setPostedJournalEntryId(posted.journalEntryId());
+            approvalRepository.save(approval);
+
+            reconciliationFacade.transitionBreakStatus(
+                    approval.getBreakId(),
+                    BreakStatus.PENDING_APPROVAL,
+                    BreakStatus.RESOLVED
+            );
+
+            AdjustmentApprovalView view = toView(approval);
+            outboxPublisher.enqueue(
+                    "ADJUSTMENT_APPROVAL",
+                    approval.getId(),
+                    "BreakAdjustmentApproved",
+                    view
+            );
+            return view;
+        }
+
+        approval.setStatus(ApprovalStatus.REJECTED);
+        approvalRepository.save(approval);
+        reconciliationFacade.transitionBreakStatus(
+                approval.getBreakId(),
+                BreakStatus.PENDING_APPROVAL,
+                BreakStatus.AI_TRIAGED
+        );
+        return toView(approval);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AdjustmentApprovalView> listApprovals(ApprovalStatus status) {
+        List<AdjustmentApprovalEntity> entities = (status != null)
+                ? approvalRepository.findByStatusOrderByCreatedAtAsc(status)
+                : approvalRepository.findAllByOrderByCreatedAtAsc();
+        return entities.stream().map(this::toView).toList();
+    }
+
+    private AdjustmentApprovalView toView(AdjustmentApprovalEntity entity) {
+        return new AdjustmentApprovalView(
+                entity.getId(),
+                entity.getProposalId(),
+                entity.getBreakId(),
+                entity.getMakerUserId(),
+                entity.getMakerComment(),
+                entity.getCheckerUserId(),
+                entity.getCheckerComment(),
+                entity.getStatus(),
+                entity.getPostedJournalEntryId(),
+                entity.getCreatedAt(),
+                entity.getDecidedAt()
+        );
+    }
+}
