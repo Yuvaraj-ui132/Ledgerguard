@@ -1,0 +1,26 @@
+package com.ledgerguard.ledger;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Public module API for managing ledger accounts and posting/querying balanced double-entry journals.
+ */
+public interface LedgerFacade {
+
+    AccountView createAccount(String code, String name, AccountType type, String currency);
+
+    AccountView createAccount(String code, String name, AccountType type, String currency, boolean allowOverdraft);
+
+    AccountView getAccount(UUID accountId);
+
+    List<AccountView> listAccounts();
+
+    PostedJournalResult postJournalEntry(PostJournalCommand command);
+
+    List<JournalEntryView> findEntriesForReconciliation(EntryType entryType, Instant fromInclusive, Instant toInclusive);
+
+    Optional<JournalEntryView> findEntryByReferenceId(String referenceId);
+}

@@ -1,0 +1,326 @@
+package com.ledgerguard.ledger;
+
+import com.ledgerguard.outbox.OutboxPublisher;
+import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.ResourceNotFoundException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+class LedgerService implements LedgerFacade {
+
+    private final AccountRepository accountRepository;
+    private final JournalEntryRepository journalEntryRepository;
+    private final JournalPostingRepository journalPostingRepository;
+    private final OutboxPublisher outboxPublisher;
+    private final AuditHelper auditHelper;
+
+    @Override
+    @Transactional
+    public AccountView createAccount(String code, String name, AccountType type, String currency) {
+        return createAccount(code, name, type, currency, false);
+    }
+
+    @Override
+    @Transactional
+    public AccountView createAccount(
+            String code,
+            String name,
+            AccountType type,
+            String currency,
+            boolean allowOverdraft) {
+        if (code == null || code.isBlank()) {
+            throw new IllegalArgumentException("Account code must not be blank");
+        }
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Account name must not be blank");
+        }
+        if (type == null) {
+            throw new IllegalArgumentException("Account type must not be null");
+        }
+
+        String normalizedCode = code.trim();
+        String normalizedCurrency = normalizeCurrency(currency);
+
+        if (accountRepository.existsByCode(normalizedCode)) {
+            throw new ConflictException("Account with code '" + normalizedCode + "' already exists");
+        }
+
+        AccountEntity saved = accountRepository.save(new AccountEntity(
+                normalizedCode,
+                name.trim(),
+                type,
+                normalizedCurrency,
+                allowOverdraft,
+                auditHelper.now()
+        ));
+        return toAccountView(saved);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public AccountView getAccount(UUID accountId) {
+        if (accountId == null) {
+            throw new IllegalArgumentException("accountId must not be null");
+        }
+        return accountRepository.findById(accountId)
+                .map(this::toAccountView)
+                .orElseThrow(() -> new ResourceNotFoundException("Account not found: " + accountId));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AccountView> listAccounts() {
+        return accountRepository.findAll(Sort.by(Sort.Direction.ASC, "code"))
+                .stream()
+                .map(this::toAccountView)
+                .toList();
+    }
+
+    @Override
+    @Transactional
+    public PostedJournalResult postJournalEntry(PostJournalCommand command) {
+        validateCommand(command);
+
+        if (journalEntryRepository.existsByReferenceId(command.referenceId().trim())) {
+            throw new ConflictException("Journal entry with referenceId '" + command.referenceId() + "' already exists");
+        }
+
+        // Canonical ascending UUID lock order prevents circular wait deadlocks under concurrency.
+        List<UUID> sortedAccountIds = command.postings().stream()
+                .map(PostingCommand::accountId)
+                .sorted()
+                .toList();
+
+        List<AccountEntity> lockedAccounts = accountRepository.findAllByIdInOrderByIdAsc(sortedAccountIds);
+        Map<UUID, AccountEntity> accountsById = lockedAccounts.stream()
+                .collect(Collectors.toMap(AccountEntity::getId, Function.identity()));
+
+        for (UUID requestedId : sortedAccountIds) {
+            if (!accountsById.containsKey(requestedId)) {
+                throw new ResourceNotFoundException("Account not found: " + requestedId);
+            }
+        }
+
+        for (PostingCommand posting : command.postings()) {
+            AccountEntity account = accountsById.get(posting.accountId());
+            long delta = computeSignedDelta(account.getAccountType(), posting.direction(), posting.amountPaise());
+            long updatedBalance = Math.addExact(account.getBalancePaise(), delta);
+
+            if (account.getAccountType() == AccountType.ASSET
+                    && !account.isAllowOverdraft()
+                    && updatedBalance < 0) {
+                throw new InsufficientFundsException(
+                        "Insufficient funds on ASSET account " + account.getCode()
+                                + " (" + account.getId() + "): balance=" + account.getBalancePaise()
+                                + ", delta=" + delta
+                );
+            }
+            account.setBalancePaise(updatedBalance);
+        }
+
+        Instant now = auditHelper.now();
+        String actor = (command.createdBy() != null && !command.createdBy().isBlank())
+                ? command.createdBy().trim()
+                : auditHelper.currentActor();
+
+        JournalEntryEntity savedEntry = journalEntryRepository.save(new JournalEntryEntity(
+                command.referenceId().trim(),
+                command.description().trim(),
+                command.entryType(),
+                JournalStatus.POSTED,
+                actor,
+                now
+        ));
+
+        List<JournalPostingEntity> postingEntities = new ArrayList<>(command.postings().size());
+        for (PostingCommand cmd : command.postings()) {
+            postingEntities.add(new JournalPostingEntity(
+                    savedEntry.getId(),
+                    cmd.accountId(),
+                    cmd.direction(),
+                    cmd.amountPaise(),
+                    now
+            ));
+        }
+        List<JournalPostingEntity> savedPostings = journalPostingRepository.saveAll(postingEntities);
+        accountRepository.saveAll(lockedAccounts);
+
+        List<PostingSummary> summaries = savedPostings.stream()
+                .map(p -> new PostingSummary(p.getId(), p.getAccountId(), p.getDirection(), p.getAmountPaise()))
+                .toList();
+
+        PostedJournalResult result = new PostedJournalResult(
+                savedEntry.getId(),
+                savedEntry.getReferenceId(),
+                savedEntry.getEntryType(),
+                savedEntry.getCreatedAt(),
+                summaries
+        );
+
+        outboxPublisher.enqueue("JOURNAL_ENTRY", savedEntry.getId(), "JournalEntryPosted", result);
+        return result;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<JournalEntryView> findEntriesForReconciliation(
+            EntryType entryType,
+            Instant fromInclusive,
+            Instant toInclusive) {
+        if (entryType == null || fromInclusive == null || toInclusive == null) {
+            throw new IllegalArgumentException("entryType, fromInclusive, and toInclusive must not be null");
+        }
+        List<JournalEntryEntity> entries = journalEntryRepository
+                .findByEntryTypeAndStatusAndCreatedAtBetweenOrderByCreatedAtAsc(
+                        entryType,
+                        JournalStatus.POSTED,
+                        fromInclusive,
+                        toInclusive
+                );
+        if (entries.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> entryIds = entries.stream().map(JournalEntryEntity::getId).toList();
+        Map<UUID, List<JournalPostingEntity>> postingsByEntry = journalPostingRepository
+                .findByJournalEntryIdIn(entryIds)
+                .stream()
+                .collect(Collectors.groupingBy(JournalPostingEntity::getJournalEntryId));
+
+        return entries.stream()
+                .map(entry -> toJournalEntryView(entry, postingsByEntry.getOrDefault(entry.getId(), List.of())))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<JournalEntryView> findEntryByReferenceId(String referenceId) {
+        if (referenceId == null || referenceId.isBlank()) {
+            return Optional.empty();
+        }
+        return journalEntryRepository.findByReferenceIdIgnoreCase(referenceId.trim())
+                .filter(entry -> entry.getStatus() == JournalStatus.POSTED)
+                .map(entry -> toJournalEntryView(
+                        entry,
+                        journalPostingRepository.findByJournalEntryIdIn(List.of(entry.getId()))
+                ));
+    }
+
+    private void validateCommand(PostJournalCommand command) {
+        if (command == null) {
+            throw new IllegalArgumentException("Journal command must not be null");
+        }
+        if (command.referenceId() == null || command.referenceId().isBlank()) {
+            throw new IllegalArgumentException("referenceId must not be blank");
+        }
+        if (command.description() == null || command.description().isBlank()) {
+            throw new IllegalArgumentException("description must not be blank");
+        }
+        if (command.entryType() == null) {
+            throw new IllegalArgumentException("entryType must not be null");
+        }
+        if (command.postings() == null || command.postings().size() < 2) {
+            throw new IllegalArgumentException("Journal entry must contain at least 2 postings");
+        }
+
+        Set<UUID> seenAccounts = new HashSet<>();
+        long debitTotal = 0L;
+        long creditTotal = 0L;
+
+        for (PostingCommand posting : command.postings()) {
+            if (posting == null) {
+                throw new IllegalArgumentException("Posting must not be null");
+            }
+            if (posting.accountId() == null) {
+                throw new IllegalArgumentException("Posting accountId must not be null");
+            }
+            if (posting.direction() == null) {
+                throw new IllegalArgumentException("Posting direction must not be null");
+            }
+            if (posting.amountPaise() <= 0) {
+                throw new IllegalArgumentException("Posting amountPaise must be strictly positive");
+            }
+            if (!seenAccounts.add(posting.accountId())) {
+                throw new IllegalArgumentException("Duplicate accountId in journal entry: " + posting.accountId());
+            }
+
+            if (posting.direction() == PostingDirection.DEBIT) {
+                debitTotal = Math.addExact(debitTotal, posting.amountPaise());
+            } else {
+                creditTotal = Math.addExact(creditTotal, posting.amountPaise());
+            }
+        }
+
+        if (debitTotal != creditTotal) {
+            throw new UnbalancedJournalException(
+                    "Journal entry is unbalanced: DEBIT=" + debitTotal + " != CREDIT=" + creditTotal
+            );
+        }
+    }
+
+    private long computeSignedDelta(AccountType accountType, PostingDirection direction, long amountPaise) {
+        boolean increasesBalance = accountType.isDebitNormal()
+                ? direction == PostingDirection.DEBIT
+                : direction == PostingDirection.CREDIT;
+        return increasesBalance ? amountPaise : -amountPaise;
+    }
+
+    private String normalizeCurrency(String currency) {
+        if (currency == null || currency.isBlank()) {
+            return "INR";
+        }
+        String normalized = currency.trim().toUpperCase(Locale.ROOT);
+        if (normalized.length() != 3) {
+            throw new IllegalArgumentException("Currency must be a 3-letter ISO code");
+        }
+        return normalized;
+    }
+
+    private AccountView toAccountView(AccountEntity entity) {
+        return new AccountView(
+                entity.getId(),
+                entity.getCode(),
+                entity.getName(),
+                entity.getAccountType(),
+                entity.getCurrency().trim(),
+                entity.getBalancePaise(),
+                entity.isAllowOverdraft(),
+                entity.getCreatedAt()
+        );
+    }
+
+    private JournalEntryView toJournalEntryView(JournalEntryEntity entry, List<JournalPostingEntity> postings) {
+        long debitTotal = postings.stream()
+                .filter(p -> p.getDirection() == PostingDirection.DEBIT)
+                .mapToLong(JournalPostingEntity::getAmountPaise)
+                .reduce(0L, Math::addExact);
+        List<PostingSummary> summaries = postings.stream()
+                .map(p -> new PostingSummary(p.getId(), p.getAccountId(), p.getDirection(), p.getAmountPaise()))
+                .toList();
+        return new JournalEntryView(
+                entry.getId(),
+                entry.getReferenceId(),
+                entry.getDescription(),
+                entry.getEntryType(),
+                debitTotal,
+                entry.getCreatedAt(),
+                summaries
+        );
+    }
+}

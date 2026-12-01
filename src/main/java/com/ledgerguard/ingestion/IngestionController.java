@@ -1,0 +1,102 @@
+package com.ledgerguard.ingestion;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ledgerguard.ledger.AccountView;
+import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.LedgerFacade;
+import com.ledgerguard.ledger.PostJournalCommand;
+import com.ledgerguard.ledger.PostingCommand;
+import com.ledgerguard.ledger.PostingDirection;
+import com.ledgerguard.shared.AuditHelper;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.UUID;
+
+@Validated
+@RestController
+@RequestMapping("/api/v1")
+@RequiredArgsConstructor
+class IngestionController {
+
+    private final LedgerFacade ledgerFacade;
+    private final IdempotentIngestionService idempotentIngestionService;
+    private final AuditHelper auditHelper;
+
+    @PostMapping("/accounts")
+    @ResponseStatus(HttpStatus.CREATED)
+    AccountView createAccount(@Valid @RequestBody CreateAccountRequest request) {
+        return ledgerFacade.createAccount(
+                request.code(),
+                request.name(),
+                request.accountType(),
+                request.currency(),
+                Boolean.TRUE.equals(request.allowOverdraft())
+        );
+    }
+
+    @GetMapping("/accounts")
+    List<AccountView> listAccounts() {
+        return ledgerFacade.listAccounts();
+    }
+
+    @GetMapping("/accounts/{id}")
+    AccountView getAccount(@PathVariable UUID id) {
+        return ledgerFacade.getAccount(id);
+    }
+
+    @PostMapping("/journals")
+    ResponseEntity<JsonNode> postJournal(
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
+            @Valid @RequestBody CreateJournalRequest request) {
+        PostJournalCommand command = new PostJournalCommand(
+                request.referenceId(),
+                request.description(),
+                request.entryType(),
+                auditHelper.currentActor(),
+                request.postings().stream()
+                        .map(p -> new PostingCommand(p.accountId(), p.direction(), p.amountPaise()))
+                        .toList()
+        );
+        return idempotentIngestionService.executeIdempotent(
+                idempotencyKey,
+                request,
+                () -> ledgerFacade.postJournalEntry(command)
+        );
+    }
+
+    @PostMapping("/payments")
+    ResponseEntity<JsonNode> capturePayment(
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
+            @Valid @RequestBody CapturePaymentRequest request) {
+        PostJournalCommand command = new PostJournalCommand(
+                request.referenceId(),
+                request.description(),
+                EntryType.PAYMENT,
+                auditHelper.currentActor(),
+                List.of(
+                        new PostingCommand(request.clearingAccountId(), PostingDirection.DEBIT, request.amountPaise()),
+                        new PostingCommand(request.sourceAccountId(), PostingDirection.CREDIT, request.amountPaise())
+                )
+        );
+        return idempotentIngestionService.executeIdempotent(
+                idempotencyKey,
+                request,
+                () -> ledgerFacade.postJournalEntry(command)
+        );
+    }
+}
