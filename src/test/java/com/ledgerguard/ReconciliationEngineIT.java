@@ -113,8 +113,10 @@ class ReconciliationEngineIT {
                 csvContent.getBytes(StandardCharsets.UTF_8)
         );
 
+        String makerBearer = TestJwtFactory.bearer("ops.maker", "OPS_MAKER");
         MvcResult uploadResult = mockMvc.perform(multipart("/api/v1/reconciliation/batches/upload")
                         .file(file)
+                        .header("Authorization", makerBearer)
                         .param("batchReference", "BATCH-HDFC-001")
                         .param("sourceProvider", "HDFC_NODAL"))
                 .andExpect(status().isCreated())
@@ -154,13 +156,15 @@ class ReconciliationEngineIT {
         assertThat(items.get(4).matchStatus()).isEqualTo(MatchStatus.BREAK);
 
         // Verify GET /batches/{batchId}
-        mockMvc.perform(get("/api/v1/reconciliation/batches/{batchId}", summary.id()))
+        mockMvc.perform(get("/api/v1/reconciliation/batches/{batchId}", summary.id())
+                        .header("Authorization", makerBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.batchReference").value("BATCH-HDFC-001"))
                 .andExpect(jsonPath("$.items.length()").value(5));
 
         // Verify GET /breaks?status=OPEN
         MvcResult breaksResult = mockMvc.perform(get("/api/v1/reconciliation/breaks")
+                        .header("Authorization", makerBearer)
                         .param("status", "OPEN"))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -206,6 +210,7 @@ class ReconciliationEngineIT {
         );
         mockMvc.perform(multipart("/api/v1/reconciliation/batches/upload")
                         .file(duplicateFile)
+                        .header("Authorization", makerBearer)
                         .param("batchReference", "BATCH-HDFC-002")
                         .param("sourceProvider", "HDFC_NODAL"))
                 .andExpect(status().isConflict())
@@ -242,6 +247,7 @@ class ReconciliationEngineIT {
         );
 
         MvcResult jsonResult = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(jsonBatch))
                 .andExpect(status().isCreated())

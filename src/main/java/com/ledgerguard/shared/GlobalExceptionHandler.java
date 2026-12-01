@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -124,13 +125,23 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         );
     }
 
+    @ExceptionHandler(AuthenticationException.class)
+    public ProblemDetail handleAuthentication(AuthenticationException ex) {
+        return buildProblem(
+                HttpStatus.UNAUTHORIZED,
+                "unauthorized",
+                "Authentication Required",
+                "Valid Bearer JWT authentication is required to access this resource"
+        );
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ProblemDetail handleAccessDenied(AccessDeniedException ex) {
         return buildProblem(
                 HttpStatus.FORBIDDEN,
                 "forbidden",
                 "Access Denied",
-                "You do not have permission to perform this action"
+                ex.getMessage() != null ? ex.getMessage() : "You do not have permission to perform this action"
         );
     }
 

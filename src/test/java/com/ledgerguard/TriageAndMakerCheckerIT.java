@@ -140,6 +140,10 @@ class TriageAndMakerCheckerIT {
         when(triageModelClient.modelId()).thenReturn("stub-triage-model");
         when(triageModelClient.promptVersion()).thenReturn("v1.0");
 
+        String makerBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER");
+        String aliceDualRoleBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER", "OPS_CHECKER");
+        String checkerBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
+
         // 1. Guardrail rejection: model proposes 999_999 paise > 50_000 variance cap
         when(triageModelClient.proposeResolution(any(), any(), any())).thenReturn(new TriageProposalOutput(
                 ProposedAction.POST_FEE_ADJUSTMENT,
@@ -151,7 +155,8 @@ class TriageAndMakerCheckerIT {
                 List.of("PAY-4001")
         ));
 
-        MvcResult blockedTriageRes = mockMvc.perform(post("/api/v1/triage/breaks/{breakId}", breakId))
+        MvcResult blockedTriageRes = mockMvc.perform(post("/api/v1/triage/breaks/{breakId}", breakId)
+                        .header("Authorization", makerBearer))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.guardrailStatus").value("BLOCKED_BY_GUARDRAIL"))
                 .andReturn();
@@ -162,6 +167,7 @@ class TriageAndMakerCheckerIT {
         );
 
         mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -184,7 +190,8 @@ class TriageAndMakerCheckerIT {
                 List.of("PAY-4001")
         ));
 
-        MvcResult validTriageRes = mockMvc.perform(post("/api/v1/triage/breaks/{breakId}", breakId))
+        MvcResult validTriageRes = mockMvc.perform(post("/api/v1/triage/breaks/{breakId}", breakId)
+                        .header("Authorization", makerBearer))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.guardrailStatus").value("PASSED"))
                 .andExpect(jsonPath("$.proposedAction").value("POST_FEE_ADJUSTMENT"))
@@ -199,6 +206,7 @@ class TriageAndMakerCheckerIT {
 
         // 3. Maker submits proposal -> PENDING_CHECKER, then attempts self-approval -> 422
         MvcResult submitRes = mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -218,11 +226,14 @@ class TriageAndMakerCheckerIT {
         assertThat(reconciliationFacade.findBreakById(breakId).orElseThrow().status())
                 .isEqualTo(BreakStatus.PENDING_APPROVAL);
 
-        mockMvc.perform(get("/api/v1/approvals").param("status", "PENDING_CHECKER"))
+        mockMvc.perform(get("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
+                        .param("status", "PENDING_CHECKER"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1));
 
         mockMvc.perform(post("/api/v1/approvals/{approvalId}/decision", submittedApproval.id())
+                        .header("Authorization", aliceDualRoleBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -242,6 +253,7 @@ class TriageAndMakerCheckerIT {
 
         // 4. Distinct Checker lead.bob approves -> APPROVED_AND_POSTED, RESOLVED, balances updated, outbox enqueued
         MvcResult decisionRes = mockMvc.perform(post("/api/v1/approvals/{approvalId}/decision", submittedApproval.id())
+                        .header("Authorization", checkerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {

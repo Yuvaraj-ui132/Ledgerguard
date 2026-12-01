@@ -88,7 +88,9 @@ class IdempotencyAndOutboxIT {
                 """.formatted(refId, gatewayAsset.id(), merchantLiability.id());
 
         // 1. Initial POST creates journal entry, updates balances, and enqueues 1 PENDING outbox row.
+        String ingestionBearer = TestJwtFactory.bearer("svc.ingestion", "INGESTION");
         MvcResult firstResult = mockMvc.perform(post("/api/v1/journals")
+                        .header("Authorization", ingestionBearer)
                         .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
@@ -128,6 +130,7 @@ class IdempotencyAndOutboxIT {
                 """.formatted(gatewayAsset.id(), merchantLiability.id(), refId);
 
         MvcResult replayResult = mockMvc.perform(post("/api/v1/journals")
+                        .header("Authorization", ingestionBearer)
                         .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(reorderedPayload))
@@ -159,6 +162,7 @@ class IdempotencyAndOutboxIT {
                 """.formatted(refId, gatewayAsset.id(), merchantLiability.id());
 
         mockMvc.perform(post("/api/v1/journals")
+                        .header("Authorization", ingestionBearer)
                         .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mutatedPayload))
@@ -196,7 +200,9 @@ class IdempotencyAndOutboxIT {
                 }
                 """.formatted(UUID.randomUUID(), clearingAccount.id(), assetAccount.id());
 
+        String ingestionBearer = TestJwtFactory.bearer("svc.ingestion", "INGESTION");
         mockMvc.perform(post("/api/v1/journals")
+                        .header("Authorization", ingestionBearer)
                         .header("Idempotency-Key", "ov-" + UUID.randomUUID())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(overdraftPayload))
@@ -221,6 +227,7 @@ class IdempotencyAndOutboxIT {
                 """.formatted(UUID.randomUUID(), merchantAccount.id(), assetAccount.id());
 
         mockMvc.perform(post("/api/v1/payments")
+                        .header("Authorization", ingestionBearer)
                         .header("Idempotency-Key", "pay-" + UUID.randomUUID())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(paymentPayload))

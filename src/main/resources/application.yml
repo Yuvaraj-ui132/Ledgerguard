@@ -43,6 +43,9 @@ springdoc:
     path: /swagger-ui.html
 
 ledgerguard:
+  security:
+    jwt-secret: ${LEDGERGUARD_JWT_SECRET:ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes}
+    jwt-issuer: ${LEDGERGUARD_JWT_ISSUER:ledgerguard}
   outbox:
     enabled: true
     poll-ms: 500

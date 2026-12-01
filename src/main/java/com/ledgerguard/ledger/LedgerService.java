@@ -1,5 +1,6 @@
 package com.ledgerguard.ledger;
 
+import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.ConflictException;
@@ -29,6 +30,7 @@ class LedgerService implements LedgerFacade {
     private final JournalEntryRepository journalEntryRepository;
     private final JournalPostingRepository journalPostingRepository;
     private final OutboxPublisher outboxPublisher;
+    private final AuditRecorder auditRecorder;
     private final AuditHelper auditHelper;
 
     @Override
@@ -70,7 +72,9 @@ class LedgerService implements LedgerFacade {
                 allowOverdraft,
                 auditHelper.now()
         ));
-        return toAccountView(saved);
+        AccountView view = toAccountView(saved);
+        auditRecorder.recordEvent("ACCOUNT_CREATED", "ACCOUNT", saved.getId(), view);
+        return view;
     }
 
     @Override
@@ -175,6 +179,7 @@ class LedgerService implements LedgerFacade {
         );
 
         outboxPublisher.enqueue("JOURNAL_ENTRY", savedEntry.getId(), "JournalEntryPosted", result);
+        auditRecorder.recordEvent("JOURNAL_ENTRY_POSTED", "JOURNAL_ENTRY", savedEntry.getId(), result);
         return result;
     }
 

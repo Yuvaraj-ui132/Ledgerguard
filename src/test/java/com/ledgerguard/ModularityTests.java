@@ -20,6 +20,7 @@ class ModularityTests {
                         "reconciliation",
                         "triage",
                         "approval",
+                        "audit",
                         "outbox",
                         "shared"
                 );

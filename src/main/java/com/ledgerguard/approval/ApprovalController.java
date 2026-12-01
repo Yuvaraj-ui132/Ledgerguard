@@ -3,6 +3,10 @@ package com.ledgerguard.approval;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -28,22 +32,30 @@ class ApprovalController {
     AdjustmentApprovalView submitForApproval(
             @Valid @RequestBody SubmitApprovalRequest request,
             @RequestHeader(value = "X-User-Id", required = false) String headerUserId) {
-        String makerUserId = (request.makerUserId() != null && !request.makerUserId().isBlank())
-                ? request.makerUserId()
-                : headerUserId;
-        if (makerUserId == null || makerUserId.isBlank()) {
-            throw new IllegalArgumentException("makerUserId or X-User-Id header must be provided");
+        String authenticatedUser = requireAuthenticatedPrincipal();
+        if (request.makerUserId() != null && !request.makerUserId().isBlank()
+                && !request.makerUserId().trim().equalsIgnoreCase(authenticatedUser)) {
+            throw new AccessDeniedException("makerUserId does not match authenticated JWT subject");
         }
-        return approvalFacade.submitForApproval(request.proposalId(), makerUserId, request.makerComment());
+        if (headerUserId != null && !headerUserId.isBlank()
+                && !headerUserId.trim().equalsIgnoreCase(authenticatedUser)) {
+            throw new AccessDeniedException("X-User-Id header does not match authenticated JWT subject");
+        }
+        return approvalFacade.submitForApproval(request.proposalId(), authenticatedUser, request.makerComment());
     }
 
     @PostMapping("/{approvalId}/decision")
     AdjustmentApprovalView decide(
             @PathVariable UUID approvalId,
             @Valid @RequestBody CheckerDecisionRequest request) {
+        String authenticatedUser = requireAuthenticatedPrincipal();
+        if (request.checkerUserId() != null && !request.checkerUserId().isBlank()
+                && !request.checkerUserId().trim().equalsIgnoreCase(authenticatedUser)) {
+            throw new AccessDeniedException("checkerUserId does not match authenticated JWT subject");
+        }
         return approvalFacade.decide(
                 approvalId,
-                request.checkerUserId(),
+                authenticatedUser,
                 request.decision(),
                 request.checkerComment()
         );
@@ -53,5 +65,13 @@ class ApprovalController {
     List<AdjustmentApprovalView> listApprovals(
             @RequestParam(value = "status", required = false) ApprovalStatus status) {
         return approvalFacade.listApprovals(status);
+    }
+
+    private String requireAuthenticatedPrincipal() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || auth instanceof AnonymousAuthenticationToken) {
+            throw new AccessDeniedException("Authenticated JWT principal is required");
+        }
+        return auth.getName();
     }
 }

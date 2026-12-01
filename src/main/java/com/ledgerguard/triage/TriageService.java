@@ -2,6 +2,7 @@ package com.ledgerguard.triage;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.JournalEntryView;
 import com.ledgerguard.ledger.LedgerFacade;
@@ -31,6 +32,7 @@ class TriageService implements TriageFacade {
     private final TriageModelClient triageModelClient;
     private final TriagePolicyGuardrailService guardrailService;
     private final PiiRedactor piiRedactor;
+    private final AuditRecorder auditRecorder;
     private final ObjectMapper objectMapper;
     private final AuditHelper auditHelper;
 
@@ -89,7 +91,9 @@ class TriageService implements TriageFacade {
             reconciliationFacade.transitionBreakStatus(breakId, BreakStatus.OPEN, BreakStatus.AI_TRIAGED);
         }
 
-        return toView(saved);
+        BreakTriageProposalView view = toView(saved);
+        auditRecorder.recordEvent("BREAK_TRIAGED", "TRIAGE_PROPOSAL", saved.getId(), view);
+        return view;
     }
 
     @Override

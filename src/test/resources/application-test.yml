@@ -22,5 +22,8 @@ spring:
       api-key: test-disabled
 
 ledgerguard:
+  security:
+    jwt-secret: ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes
+    jwt-issuer: ledgerguard
   outbox:
     enabled: false

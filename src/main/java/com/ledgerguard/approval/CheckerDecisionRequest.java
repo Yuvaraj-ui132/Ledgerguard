@@ -1,10 +1,11 @@
 package com.ledgerguard.approval;
 
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
+import java.util.UUID;
+
 record CheckerDecisionRequest(
-        @NotBlank String checkerUserId,
+        String checkerUserId,
         @NotNull ApprovalDecision decision,
         String checkerComment
 ) {

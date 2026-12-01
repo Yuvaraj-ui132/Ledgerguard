@@ -1,5 +1,6 @@
 package com.ledgerguard.approval;
 
+import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.ledger.PostJournalCommand;
@@ -33,6 +34,7 @@ class ApprovalService implements ApprovalFacade {
     private final ReconciliationFacade reconciliationFacade;
     private final LedgerFacade ledgerFacade;
     private final OutboxPublisher outboxPublisher;
+    private final AuditRecorder auditRecorder;
     private final AuditHelper auditHelper;
 
     @Override
@@ -73,7 +75,9 @@ class ApprovalService implements ApprovalFacade {
                 makerComment,
                 auditHelper.now()
         ));
-        return toView(saved);
+        AdjustmentApprovalView view = toView(saved);
+        auditRecorder.recordEvent("APPROVAL_SUBMITTED", "ADJUSTMENT_APPROVAL", saved.getId(), view);
+        return view;
     }
 
     @Override
@@ -160,6 +164,7 @@ class ApprovalService implements ApprovalFacade {
                     "BreakAdjustmentApproved",
                     view
             );
+            auditRecorder.recordEvent("APPROVAL_DECIDED", "ADJUSTMENT_APPROVAL", approval.getId(), view);
             return view;
         }
 
@@ -170,7 +175,9 @@ class ApprovalService implements ApprovalFacade {
                 BreakStatus.PENDING_APPROVAL,
                 BreakStatus.AI_TRIAGED
         );
-        return toView(approval);
+        AdjustmentApprovalView view = toView(approval);
+        auditRecorder.recordEvent("APPROVAL_DECIDED", "ADJUSTMENT_APPROVAL", approval.getId(), view);
+        return view;
     }
 
     @Override
