@@ -53,7 +53,7 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 | Module | Visibility & Role | Flyway Migrations |
 | :--- | :--- | :--- |
 | `shared` | `OPEN` kernel: HMAC-SHA256 JWT filter, RBAC `SecurityFilterChain`, RFC 7807 `GlobalExceptionHandler`, `AuditHelper` | — |
-| `ledger` | Chart of accounts, immutable `POSTED` & `REVERSAL` contra-entry journals, canonical UUID locking, overdraft guard, `TrialBalanceProvider` | `V1`, `V2`, `V6` |
+| `ledger` | Chart of accounts, immutable `POSTED` & `REVERSAL` contra-entry journals, canonical UUID locking, overdraft guard, `TrialBalanceProvider` | `V1`, `V2`, `V6`, `V8` |
 | `ingestion` | Idempotent `/api/v1/accounts`, `/journals`, `/journals/{id}/reverse`, `/payments` with SHA-256 canonical hashing + `FOR UPDATE` key locking | `V1` |
 | `outbox` | `Propagation.MANDATORY` outbox enqueue, `FOR UPDATE SKIP LOCKED` relay (`InMemoryOutboxTransport` / `KafkaOutboxTransport`), idempotent Kafka inbox consumer & Admin DLQ replay API | `V1`, `V7` |
 | `reconciliation` | CSV/JSON batch ingestion (`file_sha256` dedup), 3-pass matching engine, deterministic break classification | `V3` |
@@ -74,11 +74,29 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 - Before updating balances, `LedgerService.postJournalEntry` extracts all `accountId`s, sorts them in **ascending UUID order**, and acquires `PESSIMISTIC_WRITE` row locks in one deterministic query (`ORDER BY a.id ASC`).
 - Concurrent `audit_chain_events` appends serialize cleanly at transaction tail using PostgreSQL's `pg_advisory_xact_lock(hashtext('ledgerguard_audit_chain'))` with zero circular lock waits.
 
-### 3. Idempotent Ingestion, Immutable Contra-Entry Reversals & Kafka Outbox (`V1`, `V6`, `V7`)
+### 3. Idempotent Ingestion, Immutable Contra-Entry Reversals & Kafka Outbox (`V1`, `V6`, `V7`, `V8`)
 - **Idempotent Ingestion:** `POST /api/v1/journals`, `POST /api/v1/journals/{journalId}/reverse`, and `POST /api/v1/payments` require an `Idempotency-Key` header, canonicalize the request JSON to a SHA-256 hex digest, and execute PostgreSQL `INSERT ... ON CONFLICT DO NOTHING` followed by `SELECT ... FOR UPDATE` (`201` exact replay on matching hash, `409 Conflict` on payload mutation).
-- **Immutable Contra-Entry Reversals (`V6`):** `LedgerFacade.reverseJournal` posts a new `REVERSAL` journal (`reversed_journal_id` linked to the original) flipping every leg's `DEBIT`/`CREDIT` under canonical ascending UUID locks—never mutating `POSTED` rows. Duplicate reversals or reversing a `REVERSAL` return `409 Conflict`; asset overdrafts return `422 Unprocessable Entity`.
-- **Transactional Outbox & Kafka Relay (`V7`):** Domain events (`JournalEntryPosted`, `JournalEntryReversed`, `ReconciliationBatchCompleted`, `BreakAdjustmentApproved`) are written to `outbox_events` inside the caller's `@Transactional` boundary (`Propagation.MANDATORY`) and polled in batches of 50 with `FOR UPDATE SKIP LOCKED`. `OutboxTransport` switches cleanly between `InMemoryOutboxTransport` (default) and `KafkaOutboxTransport` (`ledgerguard.outbox.kafka-enabled=true`, `acks=all`, partitioned by `aggregateId`).
-- **Idempotent Consumer & Admin DLQ Replay:** `DomainEventInboxConsumer` guarantees at-least-once consumer idempotency via `processed_inbox_events` primary-key deduplication (`existsById` + `DataIntegrityViolationException` guard). Failed relays record `last_error` with exponential backoff (`2^attempt` seconds) and move to `DEAD_LETTER` at 5 attempts; `ADMIN` operators inspect via `GET /api/v1/outbox/dead-letters` and reset via `POST /api/v1/outbox/dead-letters/{eventId}/replay` (logged to `audit_chain_events` as `OUTBOX_DEAD_LETTER_REPLAYED`).
+- **Immutable Contra-Entry Reversals (`V6`, `V8`):** `LedgerFacade.reverseJournal` posts a new `REVERSAL` journal (`reversed_journal_id` linked to the original and explicit `reversal_reason` persisted and exposed on `JournalEntryResponse`) flipping every leg's `DEBIT`/`CREDIT` under canonical ascending UUID locks—never mutating `POSTED` rows. Duplicate reversals or reversing a `REVERSAL` return `409 Conflict`; conflicting `reason` on direct replay returns `409 Conflict`; asset overdrafts return `422 Unprocessable Entity`.
+- **Transactional Outbox & Kafka Relay (`V7`):** Domain events (`JournalEntryPosted`, `JournalEntryReversed`, `ReconciliationBatchCompleted`, `BreakAdjustmentApproved`) are written to `outbox_events` inside the caller's `@Transactional` boundary (`Propagation.MANDATORY`) and polled in batches of 50 with `FOR UPDATE SKIP LOCKED`. `OutboxTransport` switches cleanly between `InMemoryOutboxTransport` (default) and `KafkaOutboxTransport` (`ledgerguard.outbox.kafka-enabled=true`, `acks=all`, partitioned by `aggregateId` with `eventId` fallback).
+- **Idempotent Consumer, Poison-Pill Isolation & Admin DLQ Replay:**
+  ```text
+  outbox_events (PENDING, FOR UPDATE SKIP LOCKED)
+        │
+        ├──[success]──▶ KafkaOutboxTransport (topic: ledgerguard.domain.events, key: aggregateId)
+        │                     │
+        │                     ▼
+        │               DomainEventInboxConsumer (quarantines corrupt/incomplete JSON)
+        │                     │
+        │                     ▼
+        │               processed_inbox_events (UUID PK + DataIntegrityViolationException dedup)
+        │
+        └──[5 failures]▶ outbox_events (DEAD_LETTER + sanitized last_error)
+                              │
+                              ▼
+                        POST /api/v1/outbox/dead-letters/{eventId}/replay (ADMIN only)
+                              └─▶ resets PENDING + emits OUTBOX_DEAD_LETTER_REPLAYED audit record
+  ```
+  Null/corrupt outbox payloads or broker errors record `last_error` (root cause preserved, NUL-byte sanitized) with exponential backoff (`2^attempt` seconds) without starving healthy events in the same batch; `DomainEventInboxConsumer` skips malformed or incomplete poison envelopes safely so the Kafka partition never stalls. Non-`DEAD_LETTER` events (`PENDING`, `PUBLISHED`) are rejected with `409 Conflict` on replay.
 
 ### 4. 3-Pass Settlement Reconciliation Engine (`V3`)
 Sequential deterministic matching within a configurable ±72h search window (excluding already-claimed `journal_entry_id`s):
@@ -141,15 +159,41 @@ All **17 tests across 10 test classes** pass (`0` failures, `0` errors, `0` skip
 | Test Class | Tests | Verified Invariants |
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
-| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V7` clean execution; PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
+| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V8` clean execution; PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
 | `IdempotencyAndOutboxIT` | 2 | Idempotent `201` replay with reordered JSON keys, `409 Conflict` on mutated payload with same `Idempotency-Key`, `PENDING` outbox row persistence, `422` overdraft guard, and `/payments`. |
-| `JournalReversalIT` | 2 | Atomic contra-entry `REVERSAL` posting, `403` RBAC protection, idempotent `201` replay, `409` duplicate/reversal-of-reversal guard, `422` overdraft guard, and `JournalEntryReversed`/`JOURNAL_ENTRY_REVERSED` emission. |
-| `KafkaOutboxEndToEndIT` | 1 | Real Testcontainers Kafka relay to `PUBLISHED`, `processed_inbox_events` primary-key deduplication under duplicate envelope delivery, 5-failure backoff to `DEAD_LETTER`, `403` RBAC on `/api/v1/outbox/**`, and `ADMIN` replay back to `PUBLISHED`. |
+| `JournalReversalIT` | 2 | Atomic contra-entry `REVERSAL` posting (`reversedJournalId` + `reversalReason`), `403` RBAC protection, idempotent `201` & direct facade replay, `409` duplicate/reversal-of-reversal/conflicting-reason guards, `422` overdraft guard, and `JournalEntryReversed`/`JOURNAL_ENTRY_REVERSED` emission. |
+| `KafkaOutboxEndToEndIT` | 1 | Real Testcontainers Kafka relay to `PUBLISHED`, `processed_inbox_events` primary-key deduplication under duplicate delivery, poison-pill consumer & batch non-starvation resilience, 5-failure backoff to `DEAD_LETTER`, `403` RBAC on `/api/v1/outbox/**`, `409`/`404` non-DLQ replay guards, and `ADMIN` replay (`actor_id` audited) back to `PUBLISHED`. |
 | `ConcurrentDeadlockStressIT` | 1 | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) succeed **100/100** with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
 | `ReconciliationEngineIT` | 1 | 5-row CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (MDR + GST `MATCHED_FEE_ADJUSTED`), Pass 3 (bank narration + 26h drift `MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch `DUPLICATE_SETTLEMENT` / `TIMESTAMP_OUT_OF_WINDOW`. |
 | `TriagePolicyGuardrailServiceTest` | 3 | Unit verification of `< 0.70` low-confidence forced escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and hallucinated account UUID rejection. |
 | `TriageAndMakerCheckerIT` | 1 | Guardrail block on `999_999` paise proposal (`422` on approval submit), valid `50_000` paise fee proposal, Four-Eyes self-approval rejection (`422`), distinct Checker approval posting `ADJUSTMENT` journal + `RESOLVED` break + `BreakAdjustmentApproved` outbox event. |
 | `AuditChainTamperIT` | 1 | `401` on missing/expired JWTs, `403` RBAC enforcement, `403` Maker/Checker JWT `sub` anti-spoofing, `/api/v1/audit/summary` trial-balance check, PostgreSQL trigger blocking direct `UPDATE`, and `/api/v1/audit/verify-integrity` catching tampered row at `firstCorruptedSequence=2` (`CHAIN_COMPROMISED`). |
+
+---
+
+## Day 2 API Walkthroughs (`curl`)
+
+### Contra-Entry Journal Reversal (`INGESTION` / `ADMIN`)
+```bash
+curl -sS -X POST "http://localhost:8080/api/v1/journals/${JOURNAL_ID}/reverse" \
+  -H "Authorization: Bearer ${INGESTION_JWT}" \
+  -H "Idempotency-Key: rev-$(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "reason": "Customer refund prior to settlement"
+  }' | jq .
+```
+
+### Dead-Letter Queue (DLQ) Inspection & Replay (`ADMIN` only)
+```bash
+# 1. Inspect outbox events exhausted after 5 retry attempts
+curl -sS "http://localhost:8080/api/v1/outbox/dead-letters" \
+  -H "Authorization: Bearer ${ADMIN_JWT}" | jq .
+
+# 2. Reset a DEAD_LETTER event back to PENDING (logs OUTBOX_DEAD_LETTER_REPLAYED)
+curl -sS -X POST "http://localhost:8080/api/v1/outbox/dead-letters/${EVENT_ID}/replay" \
+  -H "Authorization: Bearer ${ADMIN_JWT}" | jq .
+```
 
 ---
 
