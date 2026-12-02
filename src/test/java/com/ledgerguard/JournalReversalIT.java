@@ -10,6 +10,7 @@ import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostedJournalResult;
 import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
+import com.ledgerguard.shared.ConflictException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -119,14 +121,23 @@ class JournalReversalIT {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.entryType").value("REVERSAL"))
                 .andExpect(jsonPath("$.reversedJournalId").value(original.journalEntryId().toString()))
+                .andExpect(jsonPath("$.reversalReason").value("Customer refund before settlement"))
                 .andReturn();
 
         JournalEntryResponse reversal = objectMapper.readValue(
                 reversalResult.getResponse().getContentAsString(),
                 JournalEntryResponse.class
         );
+        assertThat(reversal.reversalReason()).isEqualTo("Customer refund before settlement");
         assertThat(ledgerFacade.getAccount(gatewayAsset.id()).balancePaise()).isZero();
         assertThat(ledgerFacade.getAccount(merchantLiability.id()).balancePaise()).isZero();
+
+        String storedReversalReason = jdbcTemplate.queryForObject(
+                "SELECT reversal_reason FROM journal_entries WHERE id = ?",
+                String.class,
+                reversal.journalEntryId()
+        );
+        assertThat(storedReversalReason).isEqualTo("Customer refund before settlement");
 
         // Outbox & Audit Chain verification
         Integer outboxCount = jdbcTemplate.queryForObject(
@@ -160,6 +171,20 @@ class JournalReversalIT {
                 .andReturn();
         assertThat(objectMapper.readValue(replayResult.getResponse().getContentAsString(), JournalEntryResponse.class))
                 .isEqualTo(reversal);
+
+        // Direct LedgerFacade idempotent replay with identical key returns the same response; mutated reason -> 409 Conflict
+        JournalEntryResponse directReplay = ledgerFacade.reverseJournal(
+                original.journalEntryId(),
+                "Customer refund before settlement",
+                reversalKey
+        );
+        assertThat(directReplay).isEqualTo(reversal);
+
+        assertThatThrownBy(() -> ledgerFacade.reverseJournal(
+                original.journalEntryId(),
+                "Conflicting reversal reason",
+                reversalKey
+        )).isInstanceOf(ConflictException.class);
 
         // Second reversal with a NEW Idempotency-Key -> 409 Conflict
         mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())

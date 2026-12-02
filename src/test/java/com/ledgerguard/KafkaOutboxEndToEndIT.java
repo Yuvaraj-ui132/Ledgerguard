@@ -19,6 +19,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -54,6 +55,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Testcontainers
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class KafkaOutboxEndToEndIT {
 
     private static final String OUTBOX_TOPIC = "ledgerguard.domain.events";
@@ -164,6 +166,52 @@ class KafkaOutboxEndToEndIT {
         awaitCondition(Duration.ofSeconds(15), () -> totalCommittedOffset() >= offsetBeforeDuplicate + 1);
         assertThat(countProcessedInboxEvents(firstEventId)).isEqualTo(1);
 
+        // 1b. Poison Kafka messages (malformed JSON & incomplete envelope) must not stall the consumer partition
+        long offsetBeforePoison = totalCommittedOffset();
+        kafkaTemplate.send(OUTBOX_TOPIC, "poison-1", "{corrupt-poison-json").get(5, TimeUnit.SECONDS);
+        kafkaTemplate.send(OUTBOX_TOPIC, "poison-2", "{\"foo\":\"bar\"}").get(5, TimeUnit.SECONDS);
+        awaitCondition(Duration.ofSeconds(15), () -> totalCommittedOffset() >= offsetBeforePoison + 2);
+
+        // 1c. Poison outbox row (null payload) in same batch must NOT starve a healthy outbox row
+        UUID corruptEventId = UUID.randomUUID();
+        jdbcTemplate.update(
+                """
+                INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status, retry_count, next_attempt_at, created_at)
+                VALUES (?, 'JOURNAL_ENTRY', ?, 'CorruptEvent', 'null'::jsonb, 'PENDING', 0, NOW() - INTERVAL '1 second', NOW())
+                """,
+                corruptEventId,
+                UUID.randomUUID()
+        );
+        UUID healthyBatchJournalId = capturePayment(
+                ingestionBearer,
+                "PAY-KAFKA-BATCH-" + UUID.randomUUID(),
+                merchantLiability.id(),
+                clearingAsset.id(),
+                15_000L,
+                "Healthy event alongside poison outbox row"
+        );
+        UUID healthyBatchEventId = jdbcTemplate.queryForObject(
+                "SELECT id FROM outbox_events WHERE aggregate_id = ?",
+                UUID.class,
+                healthyBatchJournalId
+        );
+        outboxRelayWorker.relayPendingEvents();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM outbox_events WHERE id = ?",
+                String.class,
+                healthyBatchEventId
+        )).isEqualTo("PUBLISHED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT retry_count FROM outbox_events WHERE id = ?",
+                Integer.class,
+                corruptEventId
+        )).isEqualTo(1);
+        jdbcTemplate.update(
+                "UPDATE outbox_events SET next_attempt_at = NOW() + INTERVAL '1 hour' WHERE id = ?",
+                corruptEventId
+        );
+        awaitCondition(Duration.ofSeconds(20), () -> countProcessedInboxEvents(healthyBatchEventId) == 1);
+
         // 2. Dead-letter transition on 5 failed Kafka sends + Admin replay
         UUID failingJournalId = capturePayment(
                 ingestionBearer,
@@ -228,17 +276,23 @@ class KafkaOutboxEndToEndIT {
                 .andExpect(jsonPath("$.retryCount").value(0))
                 .andExpect(jsonPath("$.lastError").doesNotExist());
 
-        // Replaying an already PENDING event returns 409 Conflict
+        // Replaying an already PUBLISHED event, an already PENDING event, or a missing event returns 409 / 404
+        mockMvc.perform(post("/api/v1/outbox/dead-letters/{eventId}/replay", firstEventId)
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isConflict());
         mockMvc.perform(post("/api/v1/outbox/dead-letters/{eventId}/replay", failingEventId)
                         .header("Authorization", adminBearer))
                 .andExpect(status().isConflict());
+        mockMvc.perform(post("/api/v1/outbox/dead-letters/{eventId}/replay", UUID.randomUUID())
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isNotFound());
 
-        Integer replayAuditCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'OUTBOX_DEAD_LETTER_REPLAYED'",
-                Integer.class,
+        Map<String, Object> replayAuditRow = jdbcTemplate.queryForMap(
+                "SELECT actor_id, actor_role FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'OUTBOX_DEAD_LETTER_REPLAYED'",
                 failingEventId
         );
-        assertThat(replayAuditCount).isEqualTo(1);
+        assertThat(replayAuditRow.get("actor_id")).isEqualTo("sec.admin");
+        assertThat(replayAuditRow.get("actor_role")).isEqualTo("ROLE_ADMIN");
 
         // Next relay cycle publishes to Kafka and inbox consumer records it once
         outboxRelayWorker.relayPendingEvents();
