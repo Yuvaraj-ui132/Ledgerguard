@@ -13,6 +13,7 @@ public record JournalEntryResponse(
         String description,
         EntryType entryType,
         UUID reversedJournalId,
+        String reversalReason,
         Instant createdAt,
         List<PostingSummary> postings
 ) {

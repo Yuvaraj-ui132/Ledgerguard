@@ -29,7 +29,12 @@ class KafkaOutboxTransport implements OutboxTransport {
 
     @Override
     public void publish(OutboxEventEnvelope envelope) {
-        String key = envelope.aggregateId().toString();
+        if (envelope == null || envelope.eventId() == null) {
+            throw new IllegalArgumentException("OutboxEventEnvelope and eventId must not be null");
+        }
+        String key = envelope.aggregateId() != null
+                ? envelope.aggregateId().toString()
+                : envelope.eventId().toString();
         String json;
         try {
             json = objectMapper.writeValueAsString(envelope);

@@ -39,6 +39,9 @@ public class OutboxRelayWorker {
         Instant now = auditHelper.now();
         for (OutboxEventEntity event : batch) {
             try {
+                if (event.getPayload() == null || event.getPayload().isNull()) {
+                    throw new IllegalStateException("Outbox event payload is null or empty");
+                }
                 String payloadJson = objectMapper.writeValueAsString(event.getPayload());
                 outboxTransport.publish(new OutboxEventEnvelope(
                         event.getId(),
@@ -84,7 +87,7 @@ public class OutboxRelayWorker {
             }
             sb.append("]");
         }
-        String raw = sb.toString();
+        String raw = sb.toString().replace("\u0000", "");
         return raw.length() <= MAX_ERROR_LENGTH ? raw : raw.substring(0, MAX_ERROR_LENGTH);
     }
 

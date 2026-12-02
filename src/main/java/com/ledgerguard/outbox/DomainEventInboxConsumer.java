@@ -35,11 +35,26 @@ class DomainEventInboxConsumer {
             topics = "${ledgerguard.outbox.topic:ledgerguard.domain.events}",
             groupId = "${spring.kafka.consumer.group-id:ledgerguard-outbox-consumer}")
     public void onMessage(String rawEnvelope) {
+        if (rawEnvelope == null || rawEnvelope.isBlank()) {
+            log.error("Skipping poison Kafka inbox message: blank payload");
+            return;
+        }
+
         OutboxEventEnvelope envelope;
         try {
             envelope = objectMapper.readValue(rawEnvelope, OutboxEventEnvelope.class);
         } catch (JsonProcessingException ex) {
-            throw new IllegalArgumentException("Failed to deserialize outbox event envelope", ex);
+            log.error("Skipping poison Kafka inbox message: invalid JSON payload", ex);
+            return;
+        }
+
+        if (envelope == null
+                || envelope.eventId() == null
+                || envelope.aggregateId() == null
+                || envelope.eventType() == null
+                || envelope.eventType().isBlank()) {
+            log.error("Skipping poison Kafka inbox message: missing required envelope metadata ({})", envelope);
+            return;
         }
 
         if (processedInboxEventRepository.existsById(envelope.eventId())) {

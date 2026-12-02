@@ -45,6 +45,9 @@ class JournalEntryEntity {
     @Column(name = "reversed_journal_id", unique = true)
     private UUID reversedJournalId;
 
+    @Column(name = "reversal_reason", columnDefinition = "text")
+    private String reversalReason;
+
     @Column(name = "created_by", nullable = false, length = 100)
     private String createdBy;
 
@@ -58,7 +61,7 @@ class JournalEntryEntity {
             JournalStatus status,
             String createdBy,
             Instant createdAt) {
-        this(referenceId, description, entryType, status, null, createdBy, createdAt);
+        this(referenceId, description, entryType, status, null, null, createdBy, createdAt);
     }
 
     JournalEntryEntity(
@@ -67,6 +70,7 @@ class JournalEntryEntity {
             EntryType entryType,
             JournalStatus status,
             UUID reversedJournalId,
+            String reversalReason,
             String createdBy,
             Instant createdAt) {
         this.referenceId = referenceId;
@@ -74,6 +78,7 @@ class JournalEntryEntity {
         this.entryType = entryType;
         this.status = status;
         this.reversedJournalId = reversedJournalId;
+        this.reversalReason = reversalReason;
         this.createdBy = createdBy;
         this.createdAt = createdAt;
     }

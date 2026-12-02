@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -154,6 +155,7 @@ class LedgerService implements LedgerFacade {
             throw new IllegalArgumentException("Reversal reason must not be blank");
         }
 
+        String normalizedReason = reason.trim();
         String reversalReferenceId = buildReversalReferenceId(originalJournalId, idempotencyKey);
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<JournalEntryEntity> existingByKey = journalEntryRepository
@@ -163,6 +165,11 @@ class LedgerService implements LedgerFacade {
                 if (!originalJournalId.equals(existing.getReversedJournalId())) {
                     throw new ConflictException(
                             "Idempotency-Key '" + idempotencyKey + "' was already used for a different journal reversal"
+                    );
+                }
+                if (existing.getReversalReason() != null && !existing.getReversalReason().equals(normalizedReason)) {
+                    throw new ConflictException(
+                            "Idempotency-Key '" + idempotencyKey + "' was already used with a different reversal reason"
                     );
                 }
                 List<JournalPostingEntity> existingPostings =
@@ -201,9 +208,9 @@ class LedgerService implements LedgerFacade {
         originalEntry.setStatus(JournalStatus.REVERSED);
         journalEntryRepository.save(originalEntry);
 
-        Instant now = auditHelper.now();
+        Instant now = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
         String actor = auditHelper.currentActor();
-        String reversalDescription = "Reversal of " + originalEntry.getReferenceId() + ": " + reason.trim();
+        String reversalDescription = "Reversal of " + originalEntry.getReferenceId() + ": " + normalizedReason;
 
         JournalEntryEntity savedReversal = journalEntryRepository.save(new JournalEntryEntity(
                 reversalReferenceId,
@@ -211,6 +218,7 @@ class LedgerService implements LedgerFacade {
                 EntryType.REVERSAL,
                 JournalStatus.POSTED,
                 originalJournalId,
+                normalizedReason,
                 actor,
                 now
         ));
@@ -407,6 +415,7 @@ class LedgerService implements LedgerFacade {
                 entry.getDescription(),
                 entry.getEntryType(),
                 entry.getReversedJournalId(),
+                entry.getReversalReason(),
                 entry.getCreatedAt(),
                 toPostingSummaries(postings)
         );
