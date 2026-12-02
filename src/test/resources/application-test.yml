@@ -27,3 +27,4 @@ ledgerguard:
     jwt-issuer: ledgerguard
   outbox:
     enabled: false
+    kafka-enabled: false

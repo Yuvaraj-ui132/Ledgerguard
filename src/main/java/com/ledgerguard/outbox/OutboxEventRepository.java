@@ -16,4 +16,6 @@ interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, UUID> {
             FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
     List<OutboxEventEntity> findPendingBatchForUpdate();
+
+    List<OutboxEventEntity> findAllByStatusOrderByCreatedAtDesc(OutboxStatus status);
 }

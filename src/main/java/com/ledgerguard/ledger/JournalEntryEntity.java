@@ -11,6 +11,7 @@ import jakarta.persistence.Table;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -36,9 +37,13 @@ class JournalEntryEntity {
     @Column(name = "entry_type", nullable = false, length = 20)
     private EntryType entryType;
 
+    @Setter
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
     private JournalStatus status;
+
+    @Column(name = "reversed_journal_id", unique = true)
+    private UUID reversedJournalId;
 
     @Column(name = "created_by", nullable = false, length = 100)
     private String createdBy;
@@ -53,10 +58,22 @@ class JournalEntryEntity {
             JournalStatus status,
             String createdBy,
             Instant createdAt) {
+        this(referenceId, description, entryType, status, null, createdBy, createdAt);
+    }
+
+    JournalEntryEntity(
+            String referenceId,
+            String description,
+            EntryType entryType,
+            JournalStatus status,
+            UUID reversedJournalId,
+            String createdBy,
+            Instant createdAt) {
         this.referenceId = referenceId;
         this.description = description;
         this.entryType = entryType;
         this.status = status;
+        this.reversedJournalId = reversedJournalId;
         this.createdBy = createdBy;
         this.createdAt = createdAt;
     }

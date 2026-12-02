@@ -10,9 +10,13 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -106,38 +110,7 @@ class LedgerService implements LedgerFacade {
             throw new ConflictException("Journal entry with referenceId '" + command.referenceId() + "' already exists");
         }
 
-        // Canonical ascending UUID lock order prevents circular wait deadlocks under concurrency.
-        List<UUID> sortedAccountIds = command.postings().stream()
-                .map(PostingCommand::accountId)
-                .sorted()
-                .toList();
-
-        List<AccountEntity> lockedAccounts = accountRepository.findAllByIdInOrderByIdAsc(sortedAccountIds);
-        Map<UUID, AccountEntity> accountsById = lockedAccounts.stream()
-                .collect(Collectors.toMap(AccountEntity::getId, Function.identity()));
-
-        for (UUID requestedId : sortedAccountIds) {
-            if (!accountsById.containsKey(requestedId)) {
-                throw new ResourceNotFoundException("Account not found: " + requestedId);
-            }
-        }
-
-        for (PostingCommand posting : command.postings()) {
-            AccountEntity account = accountsById.get(posting.accountId());
-            long delta = computeSignedDelta(account.getAccountType(), posting.direction(), posting.amountPaise());
-            long updatedBalance = Math.addExact(account.getBalancePaise(), delta);
-
-            if (account.getAccountType() == AccountType.ASSET
-                    && !account.isAllowOverdraft()
-                    && updatedBalance < 0) {
-                throw new InsufficientFundsException(
-                        "Insufficient funds on ASSET account " + account.getCode()
-                                + " (" + account.getId() + "): balance=" + account.getBalancePaise()
-                                + ", delta=" + delta
-                );
-            }
-            account.setBalancePaise(updatedBalance);
-        }
+        List<AccountEntity> lockedAccounts = lockAndApplyPostings(command.postings());
 
         Instant now = auditHelper.now();
         String actor = (command.createdBy() != null && !command.createdBy().isBlank())
@@ -153,22 +126,10 @@ class LedgerService implements LedgerFacade {
                 now
         ));
 
-        List<JournalPostingEntity> postingEntities = new ArrayList<>(command.postings().size());
-        for (PostingCommand cmd : command.postings()) {
-            postingEntities.add(new JournalPostingEntity(
-                    savedEntry.getId(),
-                    cmd.accountId(),
-                    cmd.direction(),
-                    cmd.amountPaise(),
-                    now
-            ));
-        }
-        List<JournalPostingEntity> savedPostings = journalPostingRepository.saveAll(postingEntities);
+        List<JournalPostingEntity> savedPostings = persistPostings(savedEntry.getId(), command.postings(), now);
         accountRepository.saveAll(lockedAccounts);
 
-        List<PostingSummary> summaries = savedPostings.stream()
-                .map(p -> new PostingSummary(p.getId(), p.getAccountId(), p.getDirection(), p.getAmountPaise()))
-                .toList();
+        List<PostingSummary> summaries = toPostingSummaries(savedPostings);
 
         PostedJournalResult result = new PostedJournalResult(
                 savedEntry.getId(),
@@ -181,6 +142,86 @@ class LedgerService implements LedgerFacade {
         outboxPublisher.enqueue("JOURNAL_ENTRY", savedEntry.getId(), "JournalEntryPosted", result);
         auditRecorder.recordEvent("JOURNAL_ENTRY_POSTED", "JOURNAL_ENTRY", savedEntry.getId(), result);
         return result;
+    }
+
+    @Override
+    @Transactional
+    public JournalEntryResponse reverseJournal(UUID originalJournalId, String reason, String idempotencyKey) {
+        if (originalJournalId == null) {
+            throw new IllegalArgumentException("originalJournalId must not be null");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("Reversal reason must not be blank");
+        }
+
+        String reversalReferenceId = buildReversalReferenceId(originalJournalId, idempotencyKey);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            Optional<JournalEntryEntity> existingByKey = journalEntryRepository
+                    .findByReferenceIdIgnoreCase(reversalReferenceId);
+            if (existingByKey.isPresent()) {
+                JournalEntryEntity existing = existingByKey.get();
+                if (!originalJournalId.equals(existing.getReversedJournalId())) {
+                    throw new ConflictException(
+                            "Idempotency-Key '" + idempotencyKey + "' was already used for a different journal reversal"
+                    );
+                }
+                List<JournalPostingEntity> existingPostings =
+                        journalPostingRepository.findByJournalEntryIdIn(List.of(existing.getId()));
+                return toJournalEntryResponse(existing, existingPostings);
+            }
+        }
+
+        JournalEntryEntity originalEntry = journalEntryRepository.findByIdForUpdate(originalJournalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Journal entry not found: " + originalJournalId));
+
+        if (originalEntry.getEntryType() == EntryType.REVERSAL) {
+            throw new ConflictException("Cannot reverse a REVERSAL journal entry: " + originalJournalId);
+        }
+        if (originalEntry.getStatus() == JournalStatus.REVERSED
+                || journalEntryRepository.existsByReversedJournalId(originalJournalId)) {
+            throw new ConflictException("Journal entry is already reversed: " + originalJournalId);
+        }
+
+        List<JournalPostingEntity> originalPostings =
+                journalPostingRepository.findByJournalEntryIdIn(List.of(originalJournalId));
+        if (originalPostings.size() < 2) {
+            throw new IllegalStateException("Original journal entry has fewer than 2 postings: " + originalJournalId);
+        }
+
+        List<PostingCommand> flippedPostings = originalPostings.stream()
+                .map(p -> new PostingCommand(
+                        p.getAccountId(),
+                        p.getDirection() == PostingDirection.DEBIT ? PostingDirection.CREDIT : PostingDirection.DEBIT,
+                        p.getAmountPaise()
+                ))
+                .toList();
+
+        List<AccountEntity> lockedAccounts = lockAndApplyPostings(flippedPostings);
+
+        originalEntry.setStatus(JournalStatus.REVERSED);
+        journalEntryRepository.save(originalEntry);
+
+        Instant now = auditHelper.now();
+        String actor = auditHelper.currentActor();
+        String reversalDescription = "Reversal of " + originalEntry.getReferenceId() + ": " + reason.trim();
+
+        JournalEntryEntity savedReversal = journalEntryRepository.save(new JournalEntryEntity(
+                reversalReferenceId,
+                reversalDescription,
+                EntryType.REVERSAL,
+                JournalStatus.POSTED,
+                originalJournalId,
+                actor,
+                now
+        ));
+
+        List<JournalPostingEntity> savedPostings = persistPostings(savedReversal.getId(), flippedPostings, now);
+        accountRepository.saveAll(lockedAccounts);
+
+        JournalEntryResponse response = toJournalEntryResponse(savedReversal, savedPostings);
+        outboxPublisher.enqueue("JOURNAL_ENTRY", savedReversal.getId(), "JournalEntryReversed", response);
+        auditRecorder.recordEvent("JOURNAL_ENTRY_REVERSED", "JOURNAL_ENTRY", savedReversal.getId(), response);
+        return response;
     }
 
     @Override
@@ -295,6 +336,97 @@ class LedgerService implements LedgerFacade {
             throw new IllegalArgumentException("Currency must be a 3-letter ISO code");
         }
         return normalized;
+    }
+
+    private List<AccountEntity> lockAndApplyPostings(List<PostingCommand> postings) {
+        // Canonical ascending UUID lock order prevents circular wait deadlocks under concurrency.
+        List<UUID> sortedAccountIds = postings.stream()
+                .map(PostingCommand::accountId)
+                .distinct()
+                .sorted()
+                .toList();
+
+        List<AccountEntity> lockedAccounts = accountRepository.findAllByIdInOrderByIdAsc(sortedAccountIds);
+        Map<UUID, AccountEntity> accountsById = lockedAccounts.stream()
+                .collect(Collectors.toMap(AccountEntity::getId, Function.identity()));
+
+        for (UUID requestedId : sortedAccountIds) {
+            if (!accountsById.containsKey(requestedId)) {
+                throw new ResourceNotFoundException("Account not found: " + requestedId);
+            }
+        }
+
+        for (PostingCommand posting : postings) {
+            AccountEntity account = accountsById.get(posting.accountId());
+            long delta = computeSignedDelta(account.getAccountType(), posting.direction(), posting.amountPaise());
+            long updatedBalance = Math.addExact(account.getBalancePaise(), delta);
+
+            if (account.getAccountType() == AccountType.ASSET
+                    && !account.isAllowOverdraft()
+                    && updatedBalance < 0) {
+                throw new InsufficientFundsException(
+                        "Insufficient funds on ASSET account " + account.getCode()
+                                + " (" + account.getId() + "): balance=" + account.getBalancePaise()
+                                + ", delta=" + delta
+                );
+            }
+            account.setBalancePaise(updatedBalance);
+        }
+        return lockedAccounts;
+    }
+
+    private List<JournalPostingEntity> persistPostings(
+            UUID journalEntryId,
+            List<PostingCommand> postings,
+            Instant now) {
+        List<JournalPostingEntity> entities = new ArrayList<>(postings.size());
+        for (PostingCommand cmd : postings) {
+            entities.add(new JournalPostingEntity(
+                    journalEntryId,
+                    cmd.accountId(),
+                    cmd.direction(),
+                    cmd.amountPaise(),
+                    now
+            ));
+        }
+        return journalPostingRepository.saveAll(entities);
+    }
+
+    private List<PostingSummary> toPostingSummaries(List<JournalPostingEntity> postings) {
+        return postings.stream()
+                .map(p -> new PostingSummary(p.getId(), p.getAccountId(), p.getDirection(), p.getAmountPaise()))
+                .toList();
+    }
+
+    private JournalEntryResponse toJournalEntryResponse(
+            JournalEntryEntity entry,
+            List<JournalPostingEntity> postings) {
+        return new JournalEntryResponse(
+                entry.getId(),
+                entry.getReferenceId(),
+                entry.getDescription(),
+                entry.getEntryType(),
+                entry.getReversedJournalId(),
+                entry.getCreatedAt(),
+                toPostingSummaries(postings)
+        );
+    }
+
+    private String buildReversalReferenceId(UUID originalJournalId, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return "REV-" + originalJournalId;
+        }
+        String trimmed = idempotencyKey.trim();
+        String candidate = "REV-" + trimmed;
+        if (candidate.length() <= 128) {
+            return candidate;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(trimmed.getBytes(StandardCharsets.UTF_8));
+            return "REV-" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
     }
 
     private AccountView toAccountView(AccountEntity entity) {

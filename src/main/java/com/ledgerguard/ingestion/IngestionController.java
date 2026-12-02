@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Validated
@@ -97,6 +98,18 @@ class IngestionController {
                 idempotencyKey,
                 request,
                 () -> ledgerFacade.postJournalEntry(command)
+        );
+    }
+
+    @PostMapping("/journals/{journalId}/reverse")
+    ResponseEntity<JsonNode> reverseJournal(
+            @PathVariable UUID journalId,
+            @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
+            @Valid @RequestBody ReverseJournalRequest request) {
+        return idempotentIngestionService.executeIdempotent(
+                idempotencyKey,
+                Map.of("journalId", journalId, "reason", request.reason().trim()),
+                () -> ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey)
         );
     }
 }

@@ -53,9 +53,9 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 | Module | Visibility & Role | Flyway Migrations |
 | :--- | :--- | :--- |
 | `shared` | `OPEN` kernel: HMAC-SHA256 JWT filter, RBAC `SecurityFilterChain`, RFC 7807 `GlobalExceptionHandler`, `AuditHelper` | — |
-| `ledger` | Chart of accounts, immutable `POSTED` journals, canonical UUID locking, overdraft guard, `TrialBalanceProvider` | `V1`, `V2` |
-| `ingestion` | Idempotent `/api/v1/accounts`, `/journals`, `/payments` with SHA-256 canonical hashing + `FOR UPDATE` key locking | `V1` |
-| `outbox` | `Propagation.MANDATORY` outbox enqueue + `@Scheduled` `FOR UPDATE SKIP LOCKED` relay (5-retry backoff to `DEAD_LETTER`) | `V1` |
+| `ledger` | Chart of accounts, immutable `POSTED` & `REVERSAL` contra-entry journals, canonical UUID locking, overdraft guard, `TrialBalanceProvider` | `V1`, `V2`, `V6` |
+| `ingestion` | Idempotent `/api/v1/accounts`, `/journals`, `/journals/{id}/reverse`, `/payments` with SHA-256 canonical hashing + `FOR UPDATE` key locking | `V1` |
+| `outbox` | `Propagation.MANDATORY` outbox enqueue, `FOR UPDATE SKIP LOCKED` relay (`InMemoryOutboxTransport` / `KafkaOutboxTransport`), idempotent Kafka inbox consumer & Admin DLQ replay API | `V1`, `V7` |
 | `reconciliation` | CSV/JSON batch ingestion (`file_sha256` dedup), 3-pass matching engine, deterministic break classification | `V3` |
 | `triage` | PII redaction, read-only `@Tool` investigation, Spring AI `ChatClient` / offline fallback, 5 deterministic guardrails | `V4` |
 | `approval` | Maker submission, Checker decision, Four-Eyes segregation of duties, atomic `ADJUSTMENT` posting | `V4` |
@@ -74,11 +74,11 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 - Before updating balances, `LedgerService.postJournalEntry` extracts all `accountId`s, sorts them in **ascending UUID order**, and acquires `PESSIMISTIC_WRITE` row locks in one deterministic query (`ORDER BY a.id ASC`).
 - Concurrent `audit_chain_events` appends serialize cleanly at transaction tail using PostgreSQL's `pg_advisory_xact_lock(hashtext('ledgerguard_audit_chain'))` with zero circular lock waits.
 
-### 3. Idempotent Ingestion & Atomic Transactional Outbox
-- `POST /api/v1/journals` and `POST /api/v1/payments` require an `Idempotency-Key` header, canonicalize the JSON request to a SHA-256 hex digest, and execute PostgreSQL `INSERT ... ON CONFLICT DO NOTHING` followed by `SELECT ... FOR UPDATE`.
-  - Identical key + matching hash → replays stored `201` JSON without touching the ledger.
-  - Identical key + modified payload → returns `409 Conflict` (`ProblemDetail`).
-- Domain events (`JournalEntryPosted`, `ReconciliationBatchCompleted`, `BreakAdjustmentApproved`) are written to `outbox_events` inside the **same `@Transactional` boundary** (`Propagation.MANDATORY`) and polled in batches of 50 with `FOR UPDATE SKIP LOCKED`.
+### 3. Idempotent Ingestion, Immutable Contra-Entry Reversals & Kafka Outbox (`V1`, `V6`, `V7`)
+- **Idempotent Ingestion:** `POST /api/v1/journals`, `POST /api/v1/journals/{journalId}/reverse`, and `POST /api/v1/payments` require an `Idempotency-Key` header, canonicalize the request JSON to a SHA-256 hex digest, and execute PostgreSQL `INSERT ... ON CONFLICT DO NOTHING` followed by `SELECT ... FOR UPDATE` (`201` exact replay on matching hash, `409 Conflict` on payload mutation).
+- **Immutable Contra-Entry Reversals (`V6`):** `LedgerFacade.reverseJournal` posts a new `REVERSAL` journal (`reversed_journal_id` linked to the original) flipping every leg's `DEBIT`/`CREDIT` under canonical ascending UUID locks—never mutating `POSTED` rows. Duplicate reversals or reversing a `REVERSAL` return `409 Conflict`; asset overdrafts return `422 Unprocessable Entity`.
+- **Transactional Outbox & Kafka Relay (`V7`):** Domain events (`JournalEntryPosted`, `JournalEntryReversed`, `ReconciliationBatchCompleted`, `BreakAdjustmentApproved`) are written to `outbox_events` inside the caller's `@Transactional` boundary (`Propagation.MANDATORY`) and polled in batches of 50 with `FOR UPDATE SKIP LOCKED`. `OutboxTransport` switches cleanly between `InMemoryOutboxTransport` (default) and `KafkaOutboxTransport` (`ledgerguard.outbox.kafka-enabled=true`, `acks=all`, partitioned by `aggregateId`).
+- **Idempotent Consumer & Admin DLQ Replay:** `DomainEventInboxConsumer` guarantees at-least-once consumer idempotency via `processed_inbox_events` primary-key deduplication (`existsById` + `DataIntegrityViolationException` guard). Failed relays record `last_error` with exponential backoff (`2^attempt` seconds) and move to `DEAD_LETTER` at 5 attempts; `ADMIN` operators inspect via `GET /api/v1/outbox/dead-letters` and reset via `POST /api/v1/outbox/dead-letters/{eventId}/replay` (logged to `audit_chain_events` as `OUTBOX_DEAD_LETTER_REPLAYED`).
 
 ### 4. 3-Pass Settlement Reconciliation Engine (`V3`)
 Sequential deterministic matching within a configurable ±72h search window (excluding already-claimed `journal_entry_id`s):
@@ -115,6 +115,7 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 | `GET` | `/swagger-ui.html`, `/v3/api-docs/**` | Public (`permitAll`) | OpenAPI 3 specification & Swagger UI |
 | `POST` | `/api/v1/accounts` | `INGESTION`, `ADMIN` | Create a ledger account (`ASSET`, `LIABILITY`, `REVENUE`, `EXPENSE`, `CLEARING`) |
 | `POST` | `/api/v1/journals` | `INGESTION`, `ADMIN` | Idempotently post a multi-leg balanced journal entry (`Idempotency-Key` required) |
+| `POST` | `/api/v1/journals/{journalId}/reverse` | `INGESTION`, `ADMIN` | Idempotently post an immutable contra-entry `REVERSAL` journal (`Idempotency-Key` required) |
 | `POST` | `/api/v1/payments` | `INGESTION`, `ADMIN` | Idempotently capture a 2-leg `PAYMENT` journal (`Idempotency-Key` required) |
 | `GET` | `/api/v1/accounts`, `/api/v1/accounts/{id}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | List or inspect ledger accounts and live balances |
 | `POST` | `/api/v1/reconciliation/batches/upload` | `OPS_MAKER`, `ADMIN` | Upload CSV settlement batch and execute 3-pass matching engine |
@@ -128,18 +129,22 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 | `GET` | `/api/v1/audit/events` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Paginated view of append-only hash-chained audit events |
 | `GET` | `/api/v1/audit/verify-integrity` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Walk SHA-256 audit chain and detect tampering |
 | `GET` | `/api/v1/audit/summary` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Real-time ledger trial-balance equation & audit-chain summary |
+| `GET` | `/api/v1/outbox/dead-letters` | `ADMIN` | List `DEAD_LETTER` outbox events with retry counts and `lastError` diagnostics |
+| `POST` | `/api/v1/outbox/dead-letters/{eventId}/replay` | `ADMIN` | Reset a `DEAD_LETTER` event to `PENDING` (`retryCount=0`) and emit `OUTBOX_DEAD_LETTER_REPLAYED` audit event |
 
 ---
 
 ## Verified Test Suite & Invariants
 
-All **14 tests across 8 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn test` against real **Testcontainers PostgreSQL 16** (`postgres:16-alpine`) and **Hibernate `ddl-auto=validate`**:
+All **17 tests across 10 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn clean test` against real **Testcontainers PostgreSQL 16** (`postgres:16-alpine`), **Apache Kafka KRaft** (`apache/kafka-native:3.8.0`), and **Hibernate `ddl-auto=validate`**:
 
 | Test Class | Tests | Verified Invariants |
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
-| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V5` clean execution; PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
+| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V7` clean execution; PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
 | `IdempotencyAndOutboxIT` | 2 | Idempotent `201` replay with reordered JSON keys, `409 Conflict` on mutated payload with same `Idempotency-Key`, `PENDING` outbox row persistence, `422` overdraft guard, and `/payments`. |
+| `JournalReversalIT` | 2 | Atomic contra-entry `REVERSAL` posting, `403` RBAC protection, idempotent `201` replay, `409` duplicate/reversal-of-reversal guard, `422` overdraft guard, and `JournalEntryReversed`/`JOURNAL_ENTRY_REVERSED` emission. |
+| `KafkaOutboxEndToEndIT` | 1 | Real Testcontainers Kafka relay to `PUBLISHED`, `processed_inbox_events` primary-key deduplication under duplicate envelope delivery, 5-failure backoff to `DEAD_LETTER`, `403` RBAC on `/api/v1/outbox/**`, and `ADMIN` replay back to `PUBLISHED`. |
 | `ConcurrentDeadlockStressIT` | 1 | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) succeed **100/100** with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
 | `ReconciliationEngineIT` | 1 | 5-row CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (MDR + GST `MATCHED_FEE_ADJUSTED`), Pass 3 (bank narration + 26h drift `MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch `DUPLICATE_SETTLEMENT` / `TIMESTAMP_OUT_OF_WINDOW`. |
 | `TriagePolicyGuardrailServiceTest` | 3 | Unit verification of `< 0.70` low-confidence forced escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and hallucinated account UUID rejection. |

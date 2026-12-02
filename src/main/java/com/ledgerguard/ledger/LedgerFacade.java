@@ -20,6 +20,8 @@ public interface LedgerFacade {
 
     PostedJournalResult postJournalEntry(PostJournalCommand command);
 
+    JournalEntryResponse reverseJournal(UUID originalJournalId, String reason, String idempotencyKey);
+
     List<JournalEntryView> findEntriesForReconciliation(EntryType entryType, Instant fromInclusive, Instant toInclusive);
 
     Optional<JournalEntryView> findEntryByReferenceId(String referenceId);

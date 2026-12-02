@@ -45,6 +45,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST,
                                 "/api/v1/accounts",
                                 "/api/v1/journals",
+                                "/api/v1/journals/*/reverse",
                                 "/api/v1/payments"
                         ).hasAnyRole("INGESTION", "ADMIN")
                         .requestMatchers(HttpMethod.POST,
@@ -61,6 +62,7 @@ public class SecurityConfig {
                                 "/api/v1/approvals/**",
                                 "/api/v1/audit/**"
                         ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "AUDITOR", "ADMIN")
+                        .requestMatchers("/api/v1/outbox/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(ex -> ex

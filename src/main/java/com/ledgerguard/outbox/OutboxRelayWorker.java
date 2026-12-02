@@ -5,7 +5,6 @@ import com.ledgerguard.shared.AuditHelper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -19,12 +18,13 @@ import java.util.List;
 @Component
 @ConditionalOnProperty(name = "ledgerguard.outbox.enabled", havingValue = "true", matchIfMissing = true)
 @RequiredArgsConstructor
-class OutboxRelayWorker {
+public class OutboxRelayWorker {
 
     static final int MAX_ATTEMPTS = 5;
+    private static final int MAX_ERROR_LENGTH = 2000;
 
     private final OutboxEventRepository outboxEventRepository;
-    private final ApplicationEventPublisher eventPublisher;
+    private final OutboxTransport outboxTransport;
     private final ObjectMapper objectMapper;
     private final AuditHelper auditHelper;
 
@@ -40,17 +40,20 @@ class OutboxRelayWorker {
         for (OutboxEventEntity event : batch) {
             try {
                 String payloadJson = objectMapper.writeValueAsString(event.getPayload());
-                eventPublisher.publishEvent(new OutboxMessage(
+                outboxTransport.publish(new OutboxEventEnvelope(
                         event.getId(),
                         event.getAggregateType(),
                         event.getAggregateId(),
                         event.getEventType(),
+                        event.getCreatedAt(),
                         payloadJson
                 ));
                 event.setStatus(OutboxStatus.PUBLISHED);
+                event.setLastError(null);
             } catch (Exception ex) {
                 int attempts = event.getRetryCount() + 1;
                 event.setRetryCount(attempts);
+                event.setLastError(truncateError(ex));
                 if (attempts >= MAX_ATTEMPTS) {
                     event.setStatus(OutboxStatus.DEAD_LETTER);
                     log.error("Outbox event {} moved to DEAD_LETTER after {} attempts", event.getId(), attempts, ex);
@@ -65,9 +68,32 @@ class OutboxRelayWorker {
         outboxEventRepository.saveAll(batch);
     }
 
+    private static String truncateError(Exception ex) {
+        StringBuilder sb = new StringBuilder(ex.getClass().getSimpleName());
+        if (ex.getMessage() != null && !ex.getMessage().isBlank()) {
+            sb.append(": ").append(ex.getMessage());
+        }
+        Throwable cause = ex.getCause();
+        while (cause != null && cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        if (cause != null) {
+            sb.append(" [cause: ").append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null && !cause.getMessage().isBlank()) {
+                sb.append(": ").append(cause.getMessage());
+            }
+            sb.append("]");
+        }
+        String raw = sb.toString();
+        return raw.length() <= MAX_ERROR_LENGTH ? raw : raw.substring(0, MAX_ERROR_LENGTH);
+    }
+
     @Configuration
     @EnableScheduling
-    @ConditionalOnProperty(name = "ledgerguard.outbox.enabled", havingValue = "true", matchIfMissing = true)
+    @ConditionalOnProperty(
+            name = {"ledgerguard.outbox.enabled", "ledgerguard.outbox.scheduling-enabled"},
+            havingValue = "true",
+            matchIfMissing = true)
     static class OutboxSchedulingConfig {
     }
 }

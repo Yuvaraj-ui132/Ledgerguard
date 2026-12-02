@@ -28,6 +28,17 @@ spring:
         speech: none
     openai:
       api-key: ${OPENAI_API_KEY:disabled}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+    consumer:
+      group-id: ledgerguard-outbox-consumer
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
 management:
   endpoints:
@@ -49,6 +60,8 @@ ledgerguard:
   outbox:
     enabled: true
     poll-ms: 500
+    topic: ${LEDGERGUARD_OUTBOX_TOPIC:ledgerguard.domain.events}
+    kafka-enabled: ${LEDGERGUARD_OUTBOX_KAFKA_ENABLED:false}
   reconciliation:
     search-window-hours: 72
     fuzzy-window-hours: 48
