@@ -1,6 +1,6 @@
 # LedgerGuard
 
-**LedgerGuard** is a double-entry payment ledger, 3-pass settlement reconciliation engine, guardrailed Spring AI break-triage copilot, and tamper-evident audit system built as a **Spring Modulith** modular monolith on **Java 21**, **Spring Boot 3.4.13**, and **PostgreSQL 16**.
+**LedgerGuard** is a double-entry payment ledger, 3-pass settlement reconciliation engine, guardrailed Spring AI + `pgvector` RAG break-triage copilot, and tamper-evident audit system built as a **Spring Modulith** modular monolith on **Java 21**, **Spring Boot 3.4.13**, **Apache Kafka**, and **PostgreSQL 16 (`pgvector`)**.
 
 ---
 
@@ -38,10 +38,10 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 +--------+---------+              v
 |      triage      |    +-------------------+
 | Spring AI + Tool +--->|       audit       |
-| Policy Guardrails|    | SHA-256 Hash Chain|
+| Guardrails + RAG |    | SHA-256 Hash Chain|
 +--------+---------+    +-------------------+
          ^                        ^
-         |                        |
+         | (BreakMemoryRecorder)  |
 +--------+------------------------+---------+
 |                 approval                  |
 |   Maker-Checker & Four-Eyes Enforcement   |
@@ -60,6 +60,17 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 | `triage` | PII redaction, `pgvector` HNSW break memory (`resolved_break_memories`), read-only `@Tool` + `findSimilarResolvedBreaks` RAG retrieval, Spring AI / offline fallback, 5 guardrails | `V4`, `V9` |
 | `approval` | Maker submission, Checker decision, Four-Eyes segregation of duties, atomic `ADJUSTMENT` posting, approved precedent ingestion | `V4` |
 | `audit` | Append-only SHA-256 hash-chained `audit_chain_events`, chain integrity walk, real-time trial-balance summary | `V5` |
+
+### Flyway Migration Inventory (`V1`–`V9`)
+- `V1`: Core double-entry `accounts`, `journal_entries`, `journal_postings` (+ deferred zero-sum constraint trigger), `idempotency_keys`, `outbox_events`
+- `V2`: `allow_overdraft` flag on `accounts`
+- `V3`: `settlement_batches`, `settlement_items`, `reconciliation_breaks`
+- `V4`: `break_triage_proposals`, `adjustment_approvals`
+- `V5`: `audit_chain_events` (+ PostgreSQL immutability trigger preventing `UPDATE`/`DELETE`)
+- `V6`: `reversed_journal_id` self-referential unique link for contra-entry `REVERSAL` journals
+- `V7`: `processed_inbox_events` consumer deduplication table and `outbox_events.last_error`
+- `V8`: Explicit `reversal_reason` audit column on `journal_entries`
+- `V9`: `CREATE EXTENSION IF NOT EXISTS vector`, `resolved_break_memories` (`vector(64)`), and HNSW cosine index `idx_resolved_break_memories_embedding`
 
 ---
 
@@ -158,7 +169,7 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 
 ## Verified Test Suite & Invariants
 
-All **20 tests across 12 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn clean test` against real **Testcontainers PostgreSQL 16 + pgvector** (`pgvector/pgvector:pg16`), **Apache Kafka KRaft** (`apache/kafka-native:3.8.0`), and **Hibernate `ddl-auto=validate`**:
+All **23 tests across 13 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn clean test` against real **Testcontainers PostgreSQL 16 + pgvector** (`pgvector/pgvector:pg16`), **Apache Kafka KRaft** (`apache/kafka-native:3.8.0`), and **Hibernate `ddl-auto=validate`**:
 
 | Test Class | Tests | Verified Invariants |
 | :--- | :---: | :--- |
@@ -170,6 +181,7 @@ All **20 tests across 12 test classes** pass (`0` failures, `0` errors, `0` skip
 | `ConcurrentDeadlockStressIT` | 1 | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) succeed **100/100** with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
 | `ReconciliationEngineIT` | 1 | 5-row CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (MDR + GST `MATCHED_FEE_ADJUSTED`), Pass 3 (bank narration + 26h drift `MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch `DUPLICATE_SETTLEMENT` / `TIMESTAMP_OUT_OF_WINDOW`. |
 | `BreakEmbeddingServiceTest` | 2 | Deterministic L2-normalized 64-dim vector projection, PII stripping before embedding, `[...]` pgvector formatting, and cosine-similarity ranking. |
+| `BreakMemoryServiceTest` | 3 | Zero-norm / punctuation-only unit-vector fallback without `NaN`, PII redaction prior to `normalized_pattern` & `rationale` persistence, and idempotent `ON CONFLICT (break_id)` memory capture + query limit clamping. |
 | `TriagePolicyGuardrailServiceTest` | 3 | Unit verification of `< 0.70` low-confidence forced escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and hallucinated account UUID rejection. |
 | `TriageAndMakerCheckerIT` | 1 | Guardrail blocking, Four-Eyes enforcement, Checker approval posting + `BreakAdjustmentApproved` outbox, closed-loop `resolved_break_memories` capture (`similarity > 0.70` RAG hit on second similar break), and `REJECT` exclusion. |
 | `TriageRedTeamEvalIT` | 1 | 25-case benchmark & adversarial red-team suite (`10/10` valid accuracy, `15/15` guardrail containment across low-confidence/prompt-injection/hallucinations, `8/8` PII redaction), generating [`docs/AI_EVAL_SCORECARD.md`](docs/AI_EVAL_SCORECARD.md). |
@@ -217,12 +229,12 @@ curl -sS -X POST "http://localhost:8080/api/v1/outbox/dead-letters/${EVENT_ID}/r
    cp .env.example .env
    ```
 
-2. **Run the full test suite (spins up Testcontainers PostgreSQL 16 automatically):**
+2. **Run the full test suite (spins up Testcontainers `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0` automatically):**
    ```bash
-   mvn test
+   mvn clean test
    ```
 
-3. **Start local PostgreSQL 16 and run the Spring Boot application:**
+3. **Start local PostgreSQL 16 (`pgvector/pgvector:pg16`) and run the Spring Boot application:**
    ```bash
    docker compose up -d
    mvn spring-boot:run
