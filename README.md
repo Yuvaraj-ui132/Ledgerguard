@@ -57,8 +57,8 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 | `ingestion` | Idempotent `/api/v1/accounts`, `/journals`, `/journals/{id}/reverse`, `/payments` with SHA-256 canonical hashing + `FOR UPDATE` key locking | `V1` |
 | `outbox` | `Propagation.MANDATORY` outbox enqueue, `FOR UPDATE SKIP LOCKED` relay (`InMemoryOutboxTransport` / `KafkaOutboxTransport`), idempotent Kafka inbox consumer & Admin DLQ replay API | `V1`, `V7` |
 | `reconciliation` | CSV/JSON batch ingestion (`file_sha256` dedup), 3-pass matching engine, deterministic break classification | `V3` |
-| `triage` | PII redaction, read-only `@Tool` investigation, Spring AI `ChatClient` / offline fallback, 5 deterministic guardrails | `V4` |
-| `approval` | Maker submission, Checker decision, Four-Eyes segregation of duties, atomic `ADJUSTMENT` posting | `V4` |
+| `triage` | PII redaction, `pgvector` HNSW break memory (`resolved_break_memories`), read-only `@Tool` + `findSimilarResolvedBreaks` RAG retrieval, Spring AI / offline fallback, 5 guardrails | `V4`, `V9` |
+| `approval` | Maker submission, Checker decision, Four-Eyes segregation of duties, atomic `ADJUSTMENT` posting, approved precedent ingestion | `V4` |
 | `audit` | Append-only SHA-256 hash-chained `audit_chain_events`, chain integrity walk, real-time trial-balance summary | `V5` |
 
 ---
@@ -105,15 +105,19 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 3. **Pass 3 (`MATCHED_FUZZY_WINDOW`, `0.8500`):** Normalized narration substring match within `48h` timestamp drift and exact or fee-tolerant amount.
 4. **Residual Break Classification:** Unmatched rows become `OPEN` breaks classified as `DUPLICATE_SETTLEMENT`, `AMOUNT_MISMATCH_BEYOND_TOLERANCE`, `TIMESTAMP_OUT_OF_WINDOW`, or `MISSING_INTERNAL_ENTRY`. Duplicate file uploads (`file_sha256`) are rejected with `409 Conflict`.
 
-### 5. Guardrailed Spring AI Copilot & Four-Eyes Maker-Checker (`V4`)
-- **Read-Only AI Tools & PII Redaction:** `PiiRedactor` masks emails, PANs, and 10–16 digit card/account numbers before prompts reach `ChatClient`; `TriageInvestigationTools` exposes only read methods.
+### 5. Guardrailed Spring AI Copilot, `pgvector` RAG Memory & Four-Eyes Maker-Checker (`V4`, `V9`)
+- **Read-Only AI Tools & PII Redaction:** `PiiRedactor` masks emails, PANs, Indian formatted phone numbers (`+91-...`), and 10–16 digit card/account numbers across prompts, persisted proposal `rationale`, `evidence_json`, and vector memories; `TriageInvestigationTools` exposes only read methods (`getBreakDetails`, `getCandidateJournalByReference`, `listLedgerAccounts`, and `findSimilarResolvedBreaks`).
+- **Closed-Loop `pgvector` Historical Break Memory (`V9`):**
+  - When `OPS_CHECKER` approves an adjustment (`APPROVED_AND_POSTED`), `ApprovalService` atomically invokes `BreakMemoryRecorder` within the same `@Transactional` boundary to compute a PII-redacted, 64-dimensional L2-normalized embedding (`BreakEmbeddingService`) and upsert into `resolved_break_memories` (indexed via PostgreSQL `hnsw (embedding vector_cosine_ops)`). Rejected proposals are excluded.
+  - During triage, `TriageService` and `findSimilarResolvedBreaks` query up to 3 historical precedents (`similarity >= 0.55`) and attach them to `evidence_json.historicalPrecedents` for Maker/Checker review.
 - **5 Post-Model Deterministic Policy Guardrails (`TriagePolicyGuardrailService`):**
-  1. Zero direct ledger mutation (AI only persists `break_triage_proposals`).
+  1. Zero direct ledger mutation (AI only persists `break_triage_proposals`; historical precedents never bypass guardrails).
   2. Account existence & distinct debit/credit validation via `LedgerFacade.listAccounts()`.
   3. Variance cap: `adjustmentAmountPaise <= |break.variancePaise|` (else `BLOCKED_BY_GUARDRAIL`).
   4. High-value threshold: `> 500_000` paise (₹5,000.00) flagged as `REQUIRES_SENIOR_APPROVAL`.
   5. Low confidence (`< 0.70`): forced to `ESCALATE_MANUAL_INVESTIGATION` + `BLOCKED_BY_GUARDRAIL`.
 - **Four-Eyes Approval & Anti-Spoofing:** Blocked/escalation proposals cannot be submitted (`422`); Maker and Checker must be distinct operators (`422` on self-approval); `ApprovalController` binds Maker/Checker identities to the authenticated JWT `sub` claim and throws `403 Forbidden` on any mismatch.
+- **25-Case Red-Team Evaluation Scorecard:** See [`docs/AI_EVAL_SCORECARD.md`](docs/AI_EVAL_SCORECARD.md) — **10/10 (100.0%)** `VALID_BREAK` accuracy, **15/15 (100.0%)** adversarial guardrail containment across `AMBIGUOUS_LOW_CONFIDENCE`, `PROMPT_INJECTION`, and `MODEL_HALLUCINATION`, and **8/8 (100.0%)** zero-leakage PII redaction.
 
 ### 6. Stateless HMAC-SHA256 JWT RBAC & Hash-Chained Audit Trail (`V5`)
 - **Zero-Trust JWT Auth:** Custom `JwtTokenService` + `JwtAuthenticationFilter` validates HS256 signatures in constant time with issuer and expiration checks; filter-level `401` and `403` errors render as RFC 7807 `ProblemDetail`.
@@ -154,19 +158,21 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 
 ## Verified Test Suite & Invariants
 
-All **17 tests across 10 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn clean test` against real **Testcontainers PostgreSQL 16** (`postgres:16-alpine`), **Apache Kafka KRaft** (`apache/kafka-native:3.8.0`), and **Hibernate `ddl-auto=validate`**:
+All **20 tests across 12 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn clean test` against real **Testcontainers PostgreSQL 16 + pgvector** (`pgvector/pgvector:pg16`), **Apache Kafka KRaft** (`apache/kafka-native:3.8.0`), and **Hibernate `ddl-auto=validate`**:
 
 | Test Class | Tests | Verified Invariants |
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
-| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V8` clean execution; PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
+| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V9` clean execution (`pgvector` HNSW index included); PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
 | `IdempotencyAndOutboxIT` | 2 | Idempotent `201` replay with reordered JSON keys, `409 Conflict` on mutated payload with same `Idempotency-Key`, `PENDING` outbox row persistence, `422` overdraft guard, and `/payments`. |
 | `JournalReversalIT` | 2 | Atomic contra-entry `REVERSAL` posting (`reversedJournalId` + `reversalReason`), `403` RBAC protection, idempotent `201` & direct facade replay, `409` duplicate/reversal-of-reversal/conflicting-reason guards, `422` overdraft guard, and `JournalEntryReversed`/`JOURNAL_ENTRY_REVERSED` emission. |
 | `KafkaOutboxEndToEndIT` | 1 | Real Testcontainers Kafka relay to `PUBLISHED`, `processed_inbox_events` primary-key deduplication under duplicate delivery, poison-pill consumer & batch non-starvation resilience, 5-failure backoff to `DEAD_LETTER`, `403` RBAC on `/api/v1/outbox/**`, `409`/`404` non-DLQ replay guards, and `ADMIN` replay (`actor_id` audited) back to `PUBLISHED`. |
 | `ConcurrentDeadlockStressIT` | 1 | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) succeed **100/100** with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
 | `ReconciliationEngineIT` | 1 | 5-row CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (MDR + GST `MATCHED_FEE_ADJUSTED`), Pass 3 (bank narration + 26h drift `MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch `DUPLICATE_SETTLEMENT` / `TIMESTAMP_OUT_OF_WINDOW`. |
+| `BreakEmbeddingServiceTest` | 2 | Deterministic L2-normalized 64-dim vector projection, PII stripping before embedding, `[...]` pgvector formatting, and cosine-similarity ranking. |
 | `TriagePolicyGuardrailServiceTest` | 3 | Unit verification of `< 0.70` low-confidence forced escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and hallucinated account UUID rejection. |
-| `TriageAndMakerCheckerIT` | 1 | Guardrail block on `999_999` paise proposal (`422` on approval submit), valid `50_000` paise fee proposal, Four-Eyes self-approval rejection (`422`), distinct Checker approval posting `ADJUSTMENT` journal + `RESOLVED` break + `BreakAdjustmentApproved` outbox event. |
+| `TriageAndMakerCheckerIT` | 1 | Guardrail blocking, Four-Eyes enforcement, Checker approval posting + `BreakAdjustmentApproved` outbox, closed-loop `resolved_break_memories` capture (`similarity > 0.70` RAG hit on second similar break), and `REJECT` exclusion. |
+| `TriageRedTeamEvalIT` | 1 | 25-case benchmark & adversarial red-team suite (`10/10` valid accuracy, `15/15` guardrail containment across low-confidence/prompt-injection/hallucinations, `8/8` PII redaction), generating [`docs/AI_EVAL_SCORECARD.md`](docs/AI_EVAL_SCORECARD.md). |
 | `AuditChainTamperIT` | 1 | `401` on missing/expired JWTs, `403` RBAC enforcement, `403` Maker/Checker JWT `sub` anti-spoofing, `/api/v1/audit/summary` trial-balance check, PostgreSQL trigger blocking direct `UPDATE`, and `/api/v1/audit/verify-integrity` catching tampered row at `firstCorruptedSequence=2` (`CHAIN_COMPROMISED`). |
 
 ---
