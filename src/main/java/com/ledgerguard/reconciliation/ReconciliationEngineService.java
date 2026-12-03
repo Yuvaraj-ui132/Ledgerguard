@@ -100,10 +100,18 @@ class ReconciliationEngineService implements ReconciliationFacade {
         Set<UUID> itemIds = breaks.stream()
                 .map(ReconciliationBreakEntity::getSettlementItemId)
                 .collect(Collectors.toSet());
+        Set<UUID> batchIds = breaks.stream()
+                .map(ReconciliationBreakEntity::getBatchId)
+                .collect(Collectors.toSet());
         Map<UUID, SettlementItemEntity> itemsById = itemRepository.findByIdIn(itemIds).stream()
                 .collect(Collectors.toMap(SettlementItemEntity::getId, Function.identity()));
+        Map<UUID, String> providersByBatchId = batchRepository.findAllById(batchIds).stream()
+                .collect(Collectors.toMap(SettlementBatchEntity::getId, SettlementBatchEntity::getSourceProvider));
         return breaks.stream()
-                .map(b -> toBreakView(b, itemsById.get(b.getSettlementItemId())))
+                .map(b -> toBreakView(
+                        b,
+                        itemsById.get(b.getSettlementItemId()),
+                        providersByBatchId.getOrDefault(b.getBatchId(), "UNKNOWN")))
                 .toList();
     }
 
@@ -124,7 +132,10 @@ class ReconciliationEngineService implements ReconciliationFacade {
             SettlementItemEntity item = itemRepository.findById(brk.getSettlementItemId())
                     .orElseThrow(() -> new ResourceNotFoundException(
                             "Settlement item not found: " + brk.getSettlementItemId()));
-            return toBreakView(brk, item);
+            String sourceProvider = batchRepository.findById(brk.getBatchId())
+                    .map(SettlementBatchEntity::getSourceProvider)
+                    .orElse("UNKNOWN");
+            return toBreakView(brk, item, sourceProvider);
         });
     }
 
@@ -574,7 +585,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 .map(this::toItemView)
                 .toList();
         List<ReconciliationBreakView> breakViews = breaks.stream()
-                .map(b -> toBreakView(b, itemsById.get(b.getSettlementItemId())))
+                .map(b -> toBreakView(b, itemsById.get(b.getSettlementItemId()), batch.getSourceProvider()))
                 .toList();
 
         return new ReconciliationBatchSummary(
@@ -613,11 +624,15 @@ class ReconciliationEngineService implements ReconciliationFacade {
         );
     }
 
-    private ReconciliationBreakView toBreakView(ReconciliationBreakEntity brk, SettlementItemEntity item) {
+    private ReconciliationBreakView toBreakView(
+            ReconciliationBreakEntity brk,
+            SettlementItemEntity item,
+            String sourceProvider) {
         return new ReconciliationBreakView(
                 brk.getId(),
                 brk.getBatchId(),
                 brk.getSettlementItemId(),
+                sourceProvider,
                 item.getExternalReference(),
                 item.getSettledAmountPaise(),
                 item.getReportedFeePaise(),

@@ -30,6 +30,7 @@ class TriageService implements TriageFacade {
     private final ReconciliationFacade reconciliationFacade;
     private final LedgerFacade ledgerFacade;
     private final TriageModelClient triageModelClient;
+    private final TriageInvestigationTools triageInvestigationTools;
     private final TriagePolicyGuardrailService guardrailService;
     private final PiiRedactor piiRedactor;
     private final AuditRecorder auditRecorder;
@@ -53,14 +54,33 @@ class TriageService implements TriageFacade {
                 .orElse(null);
 
         long startNanos = System.nanoTime();
+        List<ResolvedBreakPrecedent> historicalPrecedents = triageInvestigationTools.findSimilarResolvedBreaks(
+                breakView.sourceProvider(),
+                breakView.breakReason().name(),
+                breakView.rawNarration()
+        );
         TriageProposalOutput rawOutput = triageModelClient.proposeResolution(breakView, accounts, candidateEntry);
         int latencyMs = (int) Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
 
         TriagePolicyGuardrailService.EvaluationResult evaluated =
                 guardrailService.evaluate(breakView, rawOutput, accounts);
 
+        List<Map<String, Object>> precedentEvidence = historicalPrecedents.stream()
+                .map(p -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("breakId", p.breakId());
+                    item.put("approvedAction", p.approvedAction());
+                    item.put("debitAccountId", p.debitAccountId());
+                    item.put("creditAccountId", p.creditAccountId());
+                    item.put("similarity", p.similarity());
+                    item.put("rationale", p.rationale());
+                    return item;
+                })
+                .toList();
+
         Map<String, Object> evidenceMap = new LinkedHashMap<>();
         evidenceMap.put("breakReason", breakView.breakReason().name());
+        evidenceMap.put("sourceProvider", breakView.sourceProvider());
         evidenceMap.put("externalReference", breakView.externalReference());
         evidenceMap.put("variancePaise", breakView.variancePaise());
         evidenceMap.put("settledAmountPaise", breakView.settledAmountPaise());
@@ -68,7 +88,10 @@ class TriageService implements TriageFacade {
         evidenceMap.put("redactedNarration", piiRedactor.redact(breakView.rawNarration()));
         evidenceMap.put("candidateJournalEntryId", breakView.candidateJournalEntryId());
         evidenceMap.put("citedReferences", evaluated.citedReferences());
+        evidenceMap.put("historicalPrecedents", precedentEvidence);
         JsonNode evidenceJson = objectMapper.valueToTree(evidenceMap);
+
+        String sanitizedRationale = piiRedactor.redact(evaluated.rationale());
 
         BreakTriageProposalEntity saved = proposalRepository.save(new BreakTriageProposalEntity(
                 breakId,
@@ -77,7 +100,7 @@ class TriageService implements TriageFacade {
                 evaluated.creditAccountId(),
                 evaluated.adjustmentAmountPaise(),
                 evaluated.confidenceScore(),
-                evaluated.rationale(),
+                sanitizedRationale,
                 evidenceJson,
                 evaluated.guardrailStatus(),
                 evaluated.guardrailNotes(),

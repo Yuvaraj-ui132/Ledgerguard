@@ -15,6 +15,8 @@ class PiiRedactor {
             Pattern.compile("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}");
     private static final Pattern PAN_PATTERN =
             Pattern.compile("\\b[A-Z]{5}[0-9]{4}[A-Z]\\b");
+    private static final Pattern PHONE_PATTERN =
+            Pattern.compile("(?:\\+91[-\\s]?[6-9]\\d{4}[-\\s]?\\d{5}|\\b[6-9]\\d{4}[-\\s]\\d{5}\\b)");
     private static final Pattern LONG_DIGITS_PATTERN =
             Pattern.compile("\\b\\d{10,16}\\b");
 
@@ -24,6 +26,7 @@ class PiiRedactor {
         }
         String sanitized = EMAIL_PATTERN.matcher(text).replaceAll("[REDACTED_EMAIL]");
         sanitized = PAN_PATTERN.matcher(sanitized).replaceAll("[REDACTED_PAN]");
+        sanitized = PHONE_PATTERN.matcher(sanitized).replaceAll("[REDACTED_PHONE]");
         sanitized = LONG_DIGITS_PATTERN.matcher(sanitized).replaceAll("[REDACTED_NUMBER]");
         return sanitized;
     }

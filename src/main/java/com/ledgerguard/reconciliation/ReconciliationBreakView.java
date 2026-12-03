@@ -10,6 +10,7 @@ public record ReconciliationBreakView(
         UUID id,
         UUID batchId,
         UUID settlementItemId,
+        String sourceProvider,
         String externalReference,
         long settledAmountPaise,
         long reportedFeePaise,

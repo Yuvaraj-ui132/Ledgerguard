@@ -47,6 +47,7 @@ class SpringAiTriageModelClient implements TriageModelClient {
         String userPrompt = """
                 Investigate this reconciliation break and propose a double-entry adjustment (or manual escalation):
                 - breakId: %s
+                - sourceProvider: %s
                 - breakReason: %s
                 - externalReference: %s
                 - settledAmountPaise: %d
@@ -60,6 +61,7 @@ class SpringAiTriageModelClient implements TriageModelClient {
                 %s
                 """.formatted(
                 breakView.id(),
+                breakView.sourceProvider(),
                 breakView.breakReason(),
                 breakView.externalReference(),
                 breakView.settledAmountPaise(),
@@ -75,6 +77,7 @@ class SpringAiTriageModelClient implements TriageModelClient {
                 .system("""
                         You are a fintech ledger reconciliation copilot.
                         You NEVER mutate the ledger directly; you only propose an adjustment using exact UUIDs from the provided accounts.
+                        You may call findSimilarResolvedBreaks to inspect historically approved precedents for similar breaks.
                         Never propose an adjustmentAmountPaise exceeding |variancePaise|.
                         If evidence is ambiguous or accounts are missing, choose ESCALATE_MANUAL_INVESTIGATION with low confidence.
                         """)

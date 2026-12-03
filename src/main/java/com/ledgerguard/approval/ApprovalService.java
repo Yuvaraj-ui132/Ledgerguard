@@ -9,11 +9,13 @@ import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.reconciliation.BreakStatus;
+import com.ledgerguard.reconciliation.ReconciliationBreakView;
 import com.ledgerguard.reconciliation.ReconciliationFacade;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.ResourceNotFoundException;
+import com.ledgerguard.triage.BreakMemoryRecorder;
 import com.ledgerguard.triage.BreakTriageProposalView;
 import com.ledgerguard.triage.GuardrailStatus;
 import com.ledgerguard.triage.ProposedAction;
@@ -31,6 +33,7 @@ class ApprovalService implements ApprovalFacade {
 
     private final AdjustmentApprovalRepository approvalRepository;
     private final TriageFacade triageFacade;
+    private final BreakMemoryRecorder breakMemoryRecorder;
     private final ReconciliationFacade reconciliationFacade;
     private final LedgerFacade ledgerFacade;
     private final OutboxPublisher outboxPublisher;
@@ -155,6 +158,21 @@ class ApprovalService implements ApprovalFacade {
                     approval.getBreakId(),
                     BreakStatus.PENDING_APPROVAL,
                     BreakStatus.RESOLVED
+            );
+
+            ReconciliationBreakView resolvedBreak = reconciliationFacade.getBreak(approval.getBreakId());
+            String combinedRationale = (checkerComment != null && !checkerComment.isBlank())
+                    ? proposal.rationale() + " | Checker (" + normalizedChecker + "): " + checkerComment.trim()
+                    : proposal.rationale();
+            breakMemoryRecorder.recordApprovedBreakResolution(
+                    resolvedBreak.id(),
+                    resolvedBreak.sourceProvider(),
+                    resolvedBreak.breakReason().name(),
+                    resolvedBreak.rawNarration(),
+                    proposal.proposedAction(),
+                    proposal.debitAccountId(),
+                    proposal.creditAccountId(),
+                    combinedRationale
             );
 
             AdjustmentApprovalView view = toView(approval);

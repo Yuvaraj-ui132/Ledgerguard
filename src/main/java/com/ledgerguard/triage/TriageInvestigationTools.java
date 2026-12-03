@@ -20,8 +20,12 @@ import java.util.UUID;
 @RequiredArgsConstructor
 class TriageInvestigationTools {
 
+    static final int MAX_PRECEDENTS = 3;
+    static final double MIN_PRECEDENT_SIMILARITY = 0.55;
+
     private final ReconciliationFacade reconciliationFacade;
     private final LedgerFacade ledgerFacade;
+    private final BreakMemoryService breakMemoryService;
 
     @Tool(description = "Fetch full reconciliation break details including settlement narration, fee, and variance")
     ReconciliationBreakView getBreakDetails(@ToolParam(description = "UUID of the reconciliation break") UUID breakId) {
@@ -37,5 +41,19 @@ class TriageInvestigationTools {
     @Tool(description = "List active chart-of-accounts entries with IDs, codes, types, and current balances")
     List<AccountView> listLedgerAccounts() {
         return ledgerFacade.listAccounts();
+    }
+
+    @Tool(description = "Find up to 3 historically approved break resolutions matching provider, break reason, and narration")
+    List<ResolvedBreakPrecedent> findSimilarResolvedBreaks(
+            @ToolParam(description = "Settlement source provider name") String provider,
+            @ToolParam(description = "Reconciliation break reason name") String breakReason,
+            @ToolParam(description = "Settlement raw narration text") String rawNarration) {
+        return breakMemoryService.findSimilarPrecedents(
+                provider,
+                breakReason,
+                rawNarration,
+                MAX_PRECEDENTS,
+                MIN_PRECEDENT_SIMILARITY
+        );
     }
 }
