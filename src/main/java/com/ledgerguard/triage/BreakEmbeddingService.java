@@ -63,7 +63,7 @@ class BreakEmbeddingService {
             if (i > 0) {
                 sb.append(',');
             }
-            float val = Float.isFinite(vector[i]) ? vector[i] : 0.0f;
+            float val = Float.isFinite(vector[i]) ? (vector[i] == 0.0f ? 0.0f : vector[i]) : 0.0f;
             sb.append(String.format(Locale.ROOT, "%.6f", val));
         }
         sb.append(']');
@@ -85,11 +85,35 @@ class BreakEmbeddingService {
         return tokens;
     }
 
-    private static String normalizeField(String value, String fallback) {
+    private String normalizeField(String value, String fallback) {
         if (value == null || value.isBlank()) {
             return fallback;
         }
-        return value.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", "_");
+        String redacted = piiRedactor.redact(value);
+        return redacted.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", "_");
+    }
+
+    static float[] l2Normalize(float[] vector) {
+        if (vector == null || vector.length != DIMENSIONS) {
+            throw new IllegalArgumentException("Vector must have " + DIMENSIONS + " dimensions");
+        }
+        double sumSquares = 0.0;
+        for (float v : vector) {
+            if (Float.isFinite(v)) {
+                sumSquares += (double) v * v;
+            }
+        }
+        if (sumSquares <= 1e-12) {
+            float[] unit = new float[DIMENSIONS];
+            unit[0] = 1.0f;
+            return unit;
+        }
+        float norm = (float) Math.sqrt(sumSquares);
+        float[] normalized = new float[DIMENSIONS];
+        for (int i = 0; i < vector.length; i++) {
+            normalized[i] = Float.isFinite(vector[i]) ? vector[i] / norm : 0.0f;
+        }
+        return normalized;
     }
 
     private static void projectFeature(float[] vector, String feature, float weight) {
@@ -106,23 +130,6 @@ class BreakEmbeddingService {
 
         vector[idx1] += sign1 * weight;
         vector[idx2] += sign2 * (weight * 0.5f);
-    }
-
-    private static float[] l2Normalize(float[] vector) {
-        double sumSquares = 0.0;
-        for (float v : vector) {
-            sumSquares += (double) v * v;
-        }
-        if (sumSquares <= 1e-12) {
-            float[] unit = new float[DIMENSIONS];
-            unit[0] = 1.0f;
-            return unit;
-        }
-        float norm = (float) Math.sqrt(sumSquares);
-        for (int i = 0; i < vector.length; i++) {
-            vector[i] /= norm;
-        }
-        return vector;
     }
 
     private static byte[] sha256(String input) {

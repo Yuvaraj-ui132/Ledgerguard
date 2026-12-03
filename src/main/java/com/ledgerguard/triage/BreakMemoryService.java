@@ -33,8 +33,8 @@ class BreakMemoryService implements BreakMemoryRecorder {
             throw new IllegalArgumentException("approvedAction must not be null");
         }
 
-        String safeProvider = (provider == null || provider.isBlank()) ? "UNKNOWN" : provider.trim();
-        String safeReason = (breakReason == null || breakReason.isBlank()) ? "UNKNOWN" : breakReason.trim();
+        String safeProvider = (provider == null || provider.isBlank()) ? "UNKNOWN" : piiRedactor.redact(provider.trim());
+        String safeReason = (breakReason == null || breakReason.isBlank()) ? "UNKNOWN" : piiRedactor.redact(breakReason.trim());
         String normalizedPattern = embeddingService.normalizePattern(safeProvider, safeReason, rawNarration);
         float[] embedding = embeddingService.embed(safeProvider, safeReason, rawNarration);
         String sanitizedRationale = (rationale == null || rationale.isBlank())
@@ -62,10 +62,11 @@ class BreakMemoryService implements BreakMemoryRecorder {
             String rawNarration,
             int limit,
             double minSimilarity) {
-        String safeProvider = (provider == null || provider.isBlank()) ? "UNKNOWN" : provider.trim();
-        String safeReason = (breakReason == null || breakReason.isBlank()) ? "UNKNOWN" : breakReason.trim();
+        int boundedLimit = Math.min(Math.max(1, limit), 10);
+        String safeProvider = (provider == null || provider.isBlank()) ? "UNKNOWN" : piiRedactor.redact(provider.trim());
+        String safeReason = (breakReason == null || breakReason.isBlank()) ? "UNKNOWN" : piiRedactor.redact(breakReason.trim());
         float[] queryVector = embeddingService.embed(safeProvider, safeReason, rawNarration);
-        return memoryRepository.findTopSimilar(queryVector, limit).stream()
+        return memoryRepository.findTopSimilar(queryVector, boundedLimit).stream()
                 .filter(p -> p.similarity() >= minSimilarity)
                 .toList();
     }

@@ -73,7 +73,7 @@ class TriageService implements TriageFacade {
                     item.put("debitAccountId", p.debitAccountId());
                     item.put("creditAccountId", p.creditAccountId());
                     item.put("similarity", p.similarity());
-                    item.put("rationale", p.rationale());
+                    item.put("rationale", piiRedactor.redact(p.rationale()));
                     return item;
                 })
                 .toList();
