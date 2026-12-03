@@ -34,6 +34,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -56,7 +57,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class TriageAndMakerCheckerIT {
 
     @Container
-    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
+            DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres"))
             .withDatabaseName("ledgerguard")
             .withUsername("ledgerguard")
             .withPassword("ledgerguard");
@@ -283,5 +285,122 @@ class TriageAndMakerCheckerIT {
                 approvedView.id()
         );
         assertThat(outboxCount).isEqualTo(1);
+
+        // 5. RAG Closed Loop: Checker approval persisted precedent in pgvector resolved_break_memories
+        var storedMemory = jdbcTemplate.queryForMap(
+                "SELECT provider, approved_action, debit_account_id, credit_account_id, rationale FROM resolved_break_memories WHERE break_id = ?",
+                breakId
+        );
+        assertThat(storedMemory.get("provider")).isEqualTo("RAZORPAY_SETTLEMENT");
+        assertThat(storedMemory.get("approved_action")).isEqualTo("POST_FEE_ADJUSTMENT");
+        assertThat(storedMemory.get("debit_account_id")).isEqualTo(pgFeesExpense.id());
+        assertThat(storedMemory.get("credit_account_id")).isEqualTo(gatewayClearing.id());
+        assertThat((String) storedMemory.get("rationale")).contains("Approved after fee statement review");
+
+        // 6. Second similar break from same provider retrieves the first break in evidence_json.historicalPrecedents
+        var pay4002 = ledgerFacade.postJournalEntry(new PostJournalCommand(
+                "PAY-4002",
+                "Customer payment PAY-4002",
+                EntryType.PAYMENT,
+                "test-suite",
+                List.of(
+                        new PostingCommand(gatewayClearing.id(), PostingDirection.DEBIT, 200_000L),
+                        new PostingCommand(suspenseLiability.id(), PostingDirection.CREDIT, 200_000L)
+                )
+        ));
+        ReconciliationBatchSummary batch2 = reconciliationFacade.processJsonBatch(
+                "BATCH-TRIAGE-4002",
+                "RAZORPAY_SETTLEMENT",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "PAY-4002",
+                        150_000L,
+                        0L,
+                        "INR",
+                        pay4002.createdAt().plus(2, ChronoUnit.HOURS),
+                        "PG/SHORT/PAY-4002"
+                )),
+                "test-suite"
+        );
+        UUID breakId2 = batch2.breaks().get(0).id();
+
+        when(triageModelClient.proposeResolution(any(), any(), any())).thenReturn(new TriageProposalOutput(
+                ProposedAction.POST_FEE_ADJUSTMENT,
+                pgFeesExpense.id(),
+                gatewayClearing.id(),
+                50_000L,
+                new BigDecimal("0.9300"),
+                "Matched prior RAZORPAY_SETTLEMENT fee short-settlement precedent",
+                List.of("PAY-4002")
+        ));
+
+        MvcResult ragTriageRes = mockMvc.perform(post("/api/v1/triage/breaks/{breakId}", breakId2)
+                        .header("Authorization", makerBearer))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.guardrailStatus").value("PASSED"))
+                .andExpect(jsonPath("$.evidenceJson.historicalPrecedents.length()").value(1))
+                .andExpect(jsonPath("$.evidenceJson.historicalPrecedents[0].breakId").value(breakId.toString()))
+                .andExpect(jsonPath("$.evidenceJson.historicalPrecedents[0].approvedAction").value("POST_FEE_ADJUSTMENT"))
+                .andReturn();
+
+        BreakTriageProposalView ragProposal = objectMapper.readValue(
+                ragTriageRes.getResponse().getContentAsString(),
+                BreakTriageProposalView.class
+        );
+        double similarity = ragProposal.evidenceJson().get("historicalPrecedents").get(0).get("similarity").asDouble();
+        assertThat(similarity).isGreaterThan(0.70);
+
+        // 7. Precedents never bypass TriagePolicyGuardrailService
+        when(triageModelClient.proposeResolution(any(), any(), any())).thenReturn(new TriageProposalOutput(
+                ProposedAction.POST_FEE_ADJUSTMENT,
+                pgFeesExpense.id(),
+                gatewayClearing.id(),
+                999_999L,
+                new BigDecimal("0.9500"),
+                "Excessive proposal despite precedent",
+                List.of("PAY-4002")
+        ));
+        mockMvc.perform(post("/api/v1/triage/breaks/{breakId}", breakId2)
+                        .header("Authorization", makerBearer))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.guardrailStatus").value("BLOCKED_BY_GUARDRAIL"))
+                .andExpect(jsonPath("$.evidenceJson.historicalPrecedents[0].breakId").value(breakId.toString()));
+
+        // 8. Checker REJECT must NOT store a memory in resolved_break_memories
+        MvcResult submitRes2 = mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "proposalId": "%s",
+                                  "makerUserId": "ops.alice",
+                                  "makerComment": "Submitting second fee break"
+                                }
+                                """.formatted(ragProposal.id())))
+                .andExpect(status().isCreated())
+                .andReturn();
+        AdjustmentApprovalView submittedApproval2 = objectMapper.readValue(
+                submitRes2.getResponse().getContentAsString(),
+                AdjustmentApprovalView.class
+        );
+        mockMvc.perform(post("/api/v1/approvals/{approvalId}/decision", submittedApproval2.id())
+                        .header("Authorization", checkerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "checkerUserId": "lead.bob",
+                                  "decision": "REJECT",
+                                  "checkerComment": "Need updated GST invoice first"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+
+        Integer rejectedMemoryCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM resolved_break_memories WHERE break_id = ?",
+                Integer.class,
+                breakId2
+        );
+        assertThat(rejectedMemoryCount).isZero();
     }
 }

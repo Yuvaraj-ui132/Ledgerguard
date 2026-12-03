@@ -62,7 +62,8 @@ class KafkaOutboxEndToEndIT {
     private static final String CONSUMER_GROUP = "ledgerguard-outbox-consumer";
 
     @Container
-    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
+            DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres"))
             .withDatabaseName("ledgerguard")
             .withUsername("ledgerguard")
             .withPassword("ledgerguard");

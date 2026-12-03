@@ -94,6 +94,7 @@ class TriagePolicyGuardrailServiceTest {
                 UUID.randomUUID(),
                 UUID.randomUUID(),
                 UUID.randomUUID(),
+                "RAZORPAY_SETTLEMENT",
                 "PAY-1",
                 150_000L,
                 0L,
