@@ -28,5 +28,7 @@ public interface LedgerFacade {
 
     List<JournalEntryView> findEntriesForReconciliation(EntryType entryType, Instant fromInclusive, Instant toInclusive);
 
+    Page<JournalEntryView> listRecentJournals(int page, int size);
+
     Optional<JournalEntryView> findEntryByReferenceId(String referenceId);
 }

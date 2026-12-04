@@ -263,15 +263,35 @@ class LedgerService implements LedgerFacade {
         if (entries.isEmpty()) {
             return List.of();
         }
-        List<UUID> entryIds = entries.stream().map(JournalEntryEntity::getId).toList();
-        Map<UUID, List<JournalPostingEntity>> postingsByEntry = journalPostingRepository
-                .findByJournalEntryIdIn(entryIds)
-                .stream()
-                .collect(Collectors.groupingBy(JournalPostingEntity::getJournalEntryId));
+        Map<UUID, List<JournalPostingEntity>> postingsByEntry = fetchPostingsGroupedByEntry(entries);
 
         return entries.stream()
                 .map(entry -> toJournalEntryView(entry, postingsByEntry.getOrDefault(entry.getId(), List.of())))
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<JournalEntryView> listRecentJournals(int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<JournalEntryEntity> entriesPage = journalEntryRepository.findAll(pageable);
+        if (entriesPage.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        Map<UUID, List<JournalPostingEntity>> postingsByEntry = fetchPostingsGroupedByEntry(entriesPage.getContent());
+        return entriesPage.map(entry -> toJournalEntryView(
+                entry,
+                postingsByEntry.getOrDefault(entry.getId(), List.of())
+        ));
+    }
+
+    private Map<UUID, List<JournalPostingEntity>> fetchPostingsGroupedByEntry(List<JournalEntryEntity> entries) {
+        List<UUID> entryIds = entries.stream().map(JournalEntryEntity::getId).toList();
+        return journalPostingRepository.findByJournalEntryIdIn(entryIds)
+                .stream()
+                .collect(Collectors.groupingBy(JournalPostingEntity::getJournalEntryId));
     }
 
     @Override

@@ -64,7 +64,8 @@ public class SecurityConfig {
                                     "/api/v1/approvals/*/decision"
                             ).hasAnyRole("OPS_CHECKER", "ADMIN")
                             .requestMatchers(HttpMethod.GET,
-                                    "/api/v1/accounts/**"
+                                    "/api/v1/accounts/**",
+                                    "/api/v1/journals/**"
                             ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "AUDITOR", "ADMIN", "INGESTION")
                             .requestMatchers(HttpMethod.GET,
                                     "/api/v1/reconciliation/**",
