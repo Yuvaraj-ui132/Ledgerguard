@@ -1,5 +1,7 @@
 package com.ledgerguard.approval;
 
+import org.springframework.data.domain.Page;
+
 import java.util.List;
 import java.util.UUID;
 
@@ -13,4 +15,6 @@ public interface ApprovalFacade {
     AdjustmentApprovalView decide(UUID approvalId, String checkerUserId, ApprovalDecision decision, String checkerComment);
 
     List<AdjustmentApprovalView> listApprovals(ApprovalStatus status);
+
+    Page<AdjustmentApprovalView> listApprovals(String status, int page, int size);
 }

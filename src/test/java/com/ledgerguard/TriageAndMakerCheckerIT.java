@@ -232,7 +232,7 @@ class TriageAndMakerCheckerIT {
                         .header("Authorization", makerBearer)
                         .param("status", "PENDING_CHECKER"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(1));
+                .andExpect(jsonPath("$.content.length()").value(1));
 
         mockMvc.perform(post("/api/v1/approvals/{approvalId}/decision", submittedApproval.id())
                         .header("Authorization", aliceDualRoleBearer)

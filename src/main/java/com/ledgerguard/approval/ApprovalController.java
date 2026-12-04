@@ -2,7 +2,9 @@ package com.ledgerguard.approval;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -17,7 +19,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -62,9 +63,11 @@ class ApprovalController {
     }
 
     @GetMapping
-    List<AdjustmentApprovalView> listApprovals(
-            @RequestParam(value = "status", required = false) ApprovalStatus status) {
-        return approvalFacade.listApprovals(status);
+    ResponseEntity<Page<AdjustmentApprovalView>> listApprovals(
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size) {
+        return ResponseEntity.ok(approvalFacade.listApprovals(status, page, size));
     }
 
     private String requireAuthenticatedPrincipal() {

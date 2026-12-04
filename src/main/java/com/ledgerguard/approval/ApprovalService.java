@@ -21,10 +21,15 @@ import com.ledgerguard.triage.GuardrailStatus;
 import com.ledgerguard.triage.ProposedAction;
 import com.ledgerguard.triage.TriageFacade;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
@@ -205,6 +210,31 @@ class ApprovalService implements ApprovalFacade {
                 ? approvalRepository.findByStatusOrderByCreatedAtAsc(status)
                 : approvalRepository.findAllByOrderByCreatedAtAsc();
         return entities.stream().map(this::toView).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<AdjustmentApprovalView> listApprovals(String status, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+
+        ApprovalStatus parsedStatus = parseStatus(status);
+        Page<AdjustmentApprovalEntity> approvalsPage = (parsedStatus != null)
+                ? approvalRepository.findByStatus(parsedStatus, pageable)
+                : approvalRepository.findAll(pageable);
+        return approvalsPage.map(this::toView);
+    }
+
+    private static ApprovalStatus parseStatus(String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return null;
+        }
+        try {
+            return ApprovalStatus.valueOf(rawStatus.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid approval status: " + rawStatus);
+        }
     }
 
     private AdjustmentApprovalView toView(AdjustmentApprovalEntity entity) {
