@@ -6,6 +6,9 @@ import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -100,6 +103,15 @@ class LedgerService implements LedgerFacade {
                 .stream()
                 .map(this::toAccountView)
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<AccountView> listAccounts(int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.ASC, "code"));
+        return accountRepository.findAll(pageable).map(this::toAccountView);
     }
 
     @Override

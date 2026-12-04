@@ -50,11 +50,6 @@ class IngestionController {
         );
     }
 
-    @GetMapping("/accounts")
-    List<AccountView> listAccounts() {
-        return ledgerFacade.listAccounts();
-    }
-
     @GetMapping("/accounts/{id}")
     AccountView getAccount(@PathVariable UUID id) {
         return ledgerFacade.getAccount(id);

@@ -1,5 +1,7 @@
 package com.ledgerguard.ledger;
 
+import org.springframework.data.domain.Page;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -17,6 +19,8 @@ public interface LedgerFacade {
     AccountView getAccount(UUID accountId);
 
     List<AccountView> listAccounts();
+
+    Page<AccountView> listAccounts(int page, int size);
 
     PostedJournalResult postJournalEntry(PostJournalCommand command);
 
