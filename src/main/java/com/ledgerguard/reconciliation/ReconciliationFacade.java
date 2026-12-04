@@ -1,5 +1,7 @@
 package com.ledgerguard.reconciliation;
 
+import org.springframework.data.domain.Page;
+
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -26,7 +28,11 @@ public interface ReconciliationFacade {
 
     ReconciliationBatchSummary getBatch(UUID batchId);
 
+    Page<SettlementBatchResponse> listBatches(int page, int size);
+
     List<ReconciliationBreakView> listBreaks(BreakStatus status);
+
+    Page<ReconciliationBreakView> listBreaks(UUID batchId, String status, int page, int size);
 
     ReconciliationBreakView getBreak(UUID breakId);
 

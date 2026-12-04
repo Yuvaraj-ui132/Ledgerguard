@@ -10,6 +10,10 @@ import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -90,10 +94,48 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
     @Override
     @Transactional(readOnly = true)
+    public Page<SettlementBatchResponse> listBatches(int page, int size) {
+        Pageable pageable = clampedPageable(page, size);
+        return batchRepository.findAll(pageable).map(SettlementBatchResponse::from);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<ReconciliationBreakView> listBreaks(BreakStatus status) {
         List<ReconciliationBreakEntity> breaks = (status != null)
                 ? breakRepository.findByStatusOrderByCreatedAtAsc(status)
                 : breakRepository.findAllByOrderByCreatedAtAsc();
+        return mapBreaksWithLookups(breaks);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<ReconciliationBreakView> listBreaks(UUID batchId, String status, int page, int size) {
+        Pageable pageable = clampedPageable(page, size);
+        BreakStatus parsedStatus = parseBreakStatus(status);
+
+        Page<ReconciliationBreakEntity> breaksPage;
+        if (batchId != null && parsedStatus != null) {
+            breaksPage = breakRepository.findByBatchIdAndStatus(batchId, parsedStatus, pageable);
+        } else if (batchId != null) {
+            breaksPage = breakRepository.findByBatchId(batchId, pageable);
+        } else if (parsedStatus != null) {
+            breaksPage = breakRepository.findByStatus(parsedStatus, pageable);
+        } else {
+            breaksPage = breakRepository.findAll(pageable);
+        }
+
+        if (breaksPage.isEmpty()) {
+            return Page.empty(pageable);
+        }
+
+        List<ReconciliationBreakView> mapped = mapBreaksWithLookups(breaksPage.getContent());
+        Map<UUID, ReconciliationBreakView> viewsById = mapped.stream()
+                .collect(Collectors.toMap(ReconciliationBreakView::id, Function.identity()));
+        return breaksPage.map(b -> viewsById.get(b.getId()));
+    }
+
+    private List<ReconciliationBreakView> mapBreaksWithLookups(List<ReconciliationBreakEntity> breaks) {
         if (breaks.isEmpty()) {
             return List.of();
         }
@@ -113,6 +155,23 @@ class ReconciliationEngineService implements ReconciliationFacade {
                         itemsById.get(b.getSettlementItemId()),
                         providersByBatchId.getOrDefault(b.getBatchId(), "UNKNOWN")))
                 .toList();
+    }
+
+    private static Pageable clampedPageable(int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        return PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+    }
+
+    private static BreakStatus parseBreakStatus(String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return null;
+        }
+        try {
+            return BreakStatus.valueOf(rawStatus.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid reconciliation break status: " + rawStatus);
+        }
     }
 
     @Override

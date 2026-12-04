@@ -171,8 +171,8 @@ class ReconciliationEngineIT {
                 .andExpect(status().isOk())
                 .andReturn();
 
-        List<ReconciliationBreakView> openBreaks = objectMapper.readValue(
-                breaksResult.getResponse().getContentAsString(),
+        List<ReconciliationBreakView> openBreaks = objectMapper.convertValue(
+                objectMapper.readTree(breaksResult.getResponse().getContentAsString()).get("content"),
                 objectMapper.getTypeFactory().constructCollectionType(List.class, ReconciliationBreakView.class)
         );
         assertThat(openBreaks).hasSize(2);

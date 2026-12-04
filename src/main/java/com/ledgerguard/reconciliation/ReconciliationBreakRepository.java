@@ -1,6 +1,8 @@
 package com.ledgerguard.reconciliation;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -21,4 +23,10 @@ interface ReconciliationBreakRepository extends JpaRepository<ReconciliationBrea
     List<ReconciliationBreakEntity> findByStatusOrderByCreatedAtAsc(BreakStatus status);
 
     List<ReconciliationBreakEntity> findAllByOrderByCreatedAtAsc();
+
+    Page<ReconciliationBreakEntity> findByBatchIdAndStatus(UUID batchId, BreakStatus status, Pageable pageable);
+
+    Page<ReconciliationBreakEntity> findByBatchId(UUID batchId, Pageable pageable);
+
+    Page<ReconciliationBreakEntity> findByStatus(BreakStatus status, Pageable pageable);
 }
