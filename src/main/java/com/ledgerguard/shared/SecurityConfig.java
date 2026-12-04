@@ -3,6 +3,8 @@ package com.ledgerguard.shared;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -27,44 +29,49 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtTokenService jwtTokenService,
+            Environment environment,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver exceptionResolver) throws Exception {
         JwtAuthenticationFilter jwtFilter = new JwtAuthenticationFilter(jwtTokenService);
+        boolean allowDevAuth = !environment.acceptsProfiles(Profiles.of("prod"));
 
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(
-                                "/actuator/health",
-                                "/actuator/health/**",
-                                "/actuator/info",
-                                "/v3/api-docs/**",
-                                "/swagger-ui/**",
-                                "/swagger-ui.html"
-                        ).permitAll()
-                        .requestMatchers(HttpMethod.POST,
-                                "/api/v1/accounts",
-                                "/api/v1/journals",
-                                "/api/v1/journals/*/reverse",
-                                "/api/v1/payments"
-                        ).hasAnyRole("INGESTION", "ADMIN")
-                        .requestMatchers(HttpMethod.POST,
-                                "/api/v1/reconciliation/batches/**",
-                                "/api/v1/triage/breaks/**",
-                                "/api/v1/approvals"
-                        ).hasAnyRole("OPS_MAKER", "ADMIN")
-                        .requestMatchers(HttpMethod.POST,
-                                "/api/v1/approvals/*/decision"
-                        ).hasAnyRole("OPS_CHECKER", "ADMIN")
-                        .requestMatchers(HttpMethod.GET,
-                                "/api/v1/accounts/**",
-                                "/api/v1/reconciliation/**",
-                                "/api/v1/approvals/**",
-                                "/api/v1/audit/**"
-                        ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "AUDITOR", "ADMIN")
-                        .requestMatchers("/api/v1/outbox/**").hasRole("ADMIN")
-                        .anyRequest().authenticated()
-                )
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers(
+                            "/actuator/health",
+                            "/actuator/health/**",
+                            "/actuator/info",
+                            "/v3/api-docs/**",
+                            "/swagger-ui/**",
+                            "/swagger-ui.html"
+                    ).permitAll();
+                    if (allowDevAuth) {
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/dev/**").permitAll();
+                    }
+                    auth.requestMatchers(HttpMethod.POST,
+                                    "/api/v1/accounts",
+                                    "/api/v1/journals",
+                                    "/api/v1/journals/*/reverse",
+                                    "/api/v1/payments"
+                            ).hasAnyRole("INGESTION", "ADMIN")
+                            .requestMatchers(HttpMethod.POST,
+                                    "/api/v1/reconciliation/batches/**",
+                                    "/api/v1/triage/breaks/**",
+                                    "/api/v1/approvals"
+                            ).hasAnyRole("OPS_MAKER", "ADMIN")
+                            .requestMatchers(HttpMethod.POST,
+                                    "/api/v1/approvals/*/decision"
+                            ).hasAnyRole("OPS_CHECKER", "ADMIN")
+                            .requestMatchers(HttpMethod.GET,
+                                    "/api/v1/accounts/**",
+                                    "/api/v1/reconciliation/**",
+                                    "/api/v1/approvals/**",
+                                    "/api/v1/audit/**"
+                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "AUDITOR", "ADMIN")
+                            .requestMatchers("/api/v1/outbox/**").hasRole("ADMIN")
+                            .anyRequest().authenticated();
+                })
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((request, response, authException) ->
                                 exceptionResolver.resolveException(request, response, null, authException))
