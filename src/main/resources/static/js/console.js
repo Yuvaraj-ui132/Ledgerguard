@@ -116,6 +116,7 @@ async function switchPersona(username, roles, options = {}) {
     if (!silent) {
       showToast('success', 'Persona Switched', `${data.username} [${(data.roles || []).join(', ')}] active`);
     }
+    await loadAccounts();
     return true;
   } catch (error) {
     if (!silent) {
@@ -176,6 +177,7 @@ function applyManualJwt() {
   input.value = '';
   revealManualJwtDrawer(false);
   showToast('success', 'Custom JWT Applied', `${claims.sub} [${normalizedRoles.join(', ')}] active`);
+  loadAccounts();
 }
 
 function decodeJwtClaims(token) {
@@ -558,6 +560,171 @@ async function copyDemoAccountsSummary() {
   }
 }
 
+/**
+ * Formats integer paise into Indian Rupee display (`₹1,234.56`).
+ * @param {number} paise
+ * @returns {string}
+ */
+function formatPaise(paise) {
+  const numeric = Number(paise || 0);
+  if (!Number.isFinite(numeric)) {
+    return '₹0.00';
+  }
+  const sign = numeric < 0 ? '-' : '';
+  const rupees = Math.abs(numeric) / 100;
+  return `${sign}₹${rupees.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const ACCOUNT_CATEGORY_BADGES = {
+  ASSET: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
+  LIABILITY: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  EXPENSE: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+  REVENUE: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+  CLEARING: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40',
+  EQUITY: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+};
+
+const DEBIT_NORMAL_CATEGORIES = new Set(['ASSET', 'EXPENSE']);
+
+/**
+ * Fetches paginated accounts from GET /api/v1/accounts and renders the Chart of Accounts + live Trial Balance pill.
+ */
+async function loadAccounts() {
+  const emptyStateEl = document.getElementById('accounts-empty-state');
+  const tableWrapperEl = document.getElementById('accounts-table-wrapper');
+  const tbodyEl = document.getElementById('accounts-table-body');
+  const trialPillEl = document.getElementById('trial-balance-pill');
+  const refreshBtn = document.getElementById('btn-refresh-accounts');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !trialPillEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    trialPillEl.textContent = 'Auth Required';
+    trialPillEl.className = 'mono-code px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-400';
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const pageData = await apiFetch('/api/v1/accounts?page=0&size=50');
+    const accounts = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+
+    if (accounts.length === 0) {
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      trialPillEl.textContent = 'Debits ₹0.00 = Credits ₹0.00 • BALANCED';
+      trialPillEl.className = 'mono-code px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 text-[11px] font-semibold text-emerald-300';
+      return [];
+    }
+
+    let totalDebitsPaise = 0;
+    let totalCreditsPaise = 0;
+
+    tbodyEl.innerHTML = accounts.map((acc) => {
+      const category = String(acc.accountType || acc.type || 'UNKNOWN').toUpperCase();
+      const balancePaise = Number(acc.balancePaise || 0);
+      if (DEBIT_NORMAL_CATEGORIES.has(category)) {
+        totalDebitsPaise += balancePaise;
+      } else {
+        totalCreditsPaise += balancePaise;
+      }
+
+      const badgeClass = ACCOUNT_CATEGORY_BADGES[category] || 'bg-slate-800 text-slate-300 border-slate-700';
+      const uuid = String(acc.id || '');
+      const shortUuid = uuid.length > 14 ? `${uuid.slice(0, 8)}…${uuid.slice(-4)}` : uuid;
+      const balanceColor = balancePaise < 0 ? 'text-rose-300' : 'text-slate-100';
+
+      return `
+        <tr class="hover:bg-slate-900/70 transition-colors">
+          <td class="px-3 py-2.5 font-medium text-slate-100 mono-code whitespace-nowrap">${escapeHtml(acc.code)}</td>
+          <td class="px-3 py-2.5 text-slate-300">${escapeHtml(acc.name)}</td>
+          <td class="px-3 py-2.5 whitespace-nowrap">
+            <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold tracking-wide ${badgeClass}">
+              ${escapeHtml(category)}
+            </span>
+          </td>
+          <td class="px-3 py-2.5 text-right mono-code ${balanceColor} whitespace-nowrap">${escapeHtml(balancePaise.toLocaleString('en-IN'))} p</td>
+          <td class="px-3 py-2.5 text-right mono-code font-semibold ${balanceColor} whitespace-nowrap">${escapeHtml(formatPaise(balancePaise))}</td>
+          <td class="px-3 py-2.5 whitespace-nowrap">
+            <div class="inline-flex items-center gap-1.5">
+              <span class="mono-code text-[11px] text-slate-400" title="${escapeHtml(uuid)}">${escapeHtml(shortUuid)}</span>
+              <button type="button" onclick="copyAccountUuid('${escapeHtml(uuid)}', '${escapeHtml(acc.code)}')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full account UUID">
+                Copy
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tableWrapperEl.classList.remove('hidden');
+    emptyStateEl.classList.add('hidden');
+
+    if (totalDebitsPaise === totalCreditsPaise) {
+      trialPillEl.textContent = `Debits ${formatPaise(totalDebitsPaise)} = Credits ${formatPaise(totalCreditsPaise)} • BALANCED`;
+      trialPillEl.className = 'mono-code px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 text-[11px] font-semibold text-emerald-300';
+    } else {
+      const variancePaise = totalDebitsPaise - totalCreditsPaise;
+      trialPillEl.textContent = `Debits ${formatPaise(totalDebitsPaise)} ≠ Credits ${formatPaise(totalCreditsPaise)} • DIFF ${formatPaise(variancePaise)}`;
+      trialPillEl.className = 'mono-code px-2.5 py-1 rounded-full border border-rose-500/50 bg-rose-950/70 text-[11px] font-semibold text-rose-300';
+    }
+
+    return accounts;
+  } catch (error) {
+    trialPillEl.textContent = 'Accounts Load Error';
+    trialPillEl.className = 'mono-code px-2.5 py-1 rounded-full border border-rose-500/40 bg-rose-950/60 text-[11px] font-semibold text-rose-300';
+    showToast('error', 'Failed to Load Accounts', (error && (error.detail || error.message)) || 'Unable to query /api/v1/accounts');
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Copies a single ledger account UUID to clipboard.
+ */
+async function copyAccountUuid(uuid, code) {
+  if (!uuid) {
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(uuid);
+      showToast('info', 'Account UUID Copied', `${code}: ${uuid}`);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  showToast('info', `Account UUID (${code})`, uuid);
+}
+
+window.addEventListener('ledgerguard:demo-seeded', () => {
+  loadAccounts();
+});
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   loadDemoState();
@@ -566,6 +733,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const restored = loadAuthState();
   if (restored) {
     renderPersonaBar();
+    await loadAccounts();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });

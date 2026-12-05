@@ -122,15 +122,45 @@
     <section id="tab-ledger" class="tab-panel space-y-6">
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div id="ledger-accounts-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-3 mb-4">
             <div>
-              <h2 class="text-base font-semibold text-slate-100">Chart of Accounts &amp; Live Paise Balances</h2>
+              <h2 class="text-base font-semibold text-slate-100">Chart of Accounts &amp; Live Trial Balance</h2>
               <p class="text-xs text-slate-400">Ascending-UUID pessimistic row locking with debit/credit normal semantics</p>
             </div>
-            <span class="badge badge-pass">ACID Zero-Sum</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span id="trial-balance-pill" class="mono-code px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-400">
+                Trial Balance Pending
+              </span>
+              <button id="btn-refresh-accounts" type="button" onclick="loadAccounts()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+                <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
-          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-            Accounts table placeholder — hydrated in Ledger UI step.
+
+          <div id="accounts-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-2">
+            <p class="text-sm font-medium text-slate-300">No ledger accounts loaded yet</p>
+            <p class="text-xs text-slate-400">
+              Select an operator persona above or click <span class="text-emerald-300 font-medium">Seed Demo Ledger &amp; Sample CSV</span> to create the 4 canonical double-entry accounts.
+            </p>
+          </div>
+
+          <div id="accounts-table-wrapper" class="hidden overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
+            <table id="accounts-table" class="min-w-full divide-y divide-slate-800 text-xs">
+              <thead class="bg-slate-950 text-[11px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th scope="col" class="px-3 py-2.5 text-left font-semibold">Account Code</th>
+                  <th scope="col" class="px-3 py-2.5 text-left font-semibold">Account Name</th>
+                  <th scope="col" class="px-3 py-2.5 text-left font-semibold">Category</th>
+                  <th scope="col" class="px-3 py-2.5 text-right font-semibold">Balance (Paise)</th>
+                  <th scope="col" class="px-3 py-2.5 text-right font-semibold">Balance (INR)</th>
+                  <th scope="col" class="px-3 py-2.5 text-left font-semibold">Account UUID</th>
+                </tr>
+              </thead>
+              <tbody id="accounts-table-body" class="divide-y divide-slate-800/80 text-slate-200"></tbody>
+            </table>
           </div>
         </div>
 
