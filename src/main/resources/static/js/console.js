@@ -26,6 +26,13 @@ const DemoState = {
   sampleRazorpayCsv: '',
 };
 
+let AccountsState = [];
+
+const IngestionState = {
+  capturedByKey: {},
+  isSubmitting: false,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -612,6 +619,8 @@ async function loadAccounts() {
   }
 
   if (!AuthState.token) {
+    AccountsState = [];
+    populateAccountDropdowns([]);
     tbodyEl.innerHTML = '';
     tableWrapperEl.classList.add('hidden');
     emptyStateEl.classList.remove('hidden');
@@ -627,6 +636,8 @@ async function loadAccounts() {
   try {
     const pageData = await apiFetch('/api/v1/accounts?page=0&size=50');
     const accounts = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    AccountsState = accounts;
+    populateAccountDropdowns(accounts);
 
     if (accounts.length === 0) {
       tbodyEl.innerHTML = '';
@@ -725,8 +736,266 @@ window.addEventListener('ledgerguard:demo-seeded', () => {
   loadAccounts();
 });
 
+/**
+ * Populates `#ingest-debit-account` and `#ingest-credit-account` from cached AccountsState.
+ * Defaults to DEMO_SETTLEMENT_CLEARING (debit) and DEMO_MERCHANT_PAYABLE (credit) when present.
+ * @param {Array<object>} accounts
+ */
+function populateAccountDropdowns(accounts) {
+  const debitSelect = document.getElementById('ingest-debit-account');
+  const creditSelect = document.getElementById('ingest-credit-account');
+  if (!debitSelect || !creditSelect) {
+    return;
+  }
+
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    const placeholder = '<option value="">No accounts loaded — seed or refresh</option>';
+    debitSelect.innerHTML = placeholder;
+    creditSelect.innerHTML = placeholder;
+    return;
+  }
+
+  const optionsHtml = accounts.map((acc) => {
+    const label = `${acc.code} (${acc.accountType || acc.type || 'ACCOUNT'}) — ${formatPaise(acc.balancePaise)}`;
+    return `<option value="${escapeHtml(acc.id)}">${escapeHtml(label)}</option>`;
+  }).join('');
+
+  const prevDebit = debitSelect.value;
+  const prevCredit = creditSelect.value;
+
+  debitSelect.innerHTML = optionsHtml;
+  creditSelect.innerHTML = optionsHtml;
+
+  const hasId = (id) => Boolean(id && accounts.some((a) => String(a.id) === String(id)));
+  const clearingAcc = accounts.find((a) => a.code === 'DEMO_SETTLEMENT_CLEARING');
+  const payableAcc = accounts.find((a) => a.code === 'DEMO_MERCHANT_PAYABLE');
+
+  if (hasId(prevDebit)) {
+    debitSelect.value = prevDebit;
+  } else if (clearingAcc) {
+    debitSelect.value = clearingAcc.id;
+  } else if (accounts[0]) {
+    debitSelect.value = accounts[0].id;
+  }
+
+  if (hasId(prevCredit)) {
+    creditSelect.value = prevCredit;
+  } else if (payableAcc) {
+    creditSelect.value = payableAcc.id;
+  } else if (accounts[1]) {
+    creditSelect.value = accounts[1].id;
+  } else if (accounts[0]) {
+    creditSelect.value = accounts[0].id;
+  }
+}
+
+/**
+ * Generates a fresh `pay-req-<timestamp>-<rand>` key in `#ingest-idempotency-key`.
+ */
+function regenerateIdempotencyKey() {
+  const input = document.getElementById('ingest-idempotency-key');
+  if (!input) {
+    return '';
+  }
+  const rand = Math.random().toString(36).slice(2, 8);
+  const key = `pay-req-${Date.now()}-${rand}`;
+  input.value = key;
+  return key;
+}
+
+/**
+ * Updates `#ingest-amount-inr` live preview from `#ingest-amount-paise`.
+ */
+function updateIngestAmountPreview() {
+  const input = document.getElementById('ingest-amount-paise');
+  const preview = document.getElementById('ingest-amount-inr');
+  if (!input || !preview) {
+    return;
+  }
+  const value = Number(input.value);
+  if (!Number.isFinite(value) || value <= 0) {
+    preview.textContent = 'Invalid amount';
+    preview.className = 'mono-code text-[11px] font-semibold text-rose-300';
+    return;
+  }
+  preview.textContent = formatPaise(Math.trunc(value));
+  preview.className = 'mono-code text-[11px] font-semibold text-emerald-300';
+}
+
+/**
+ * Submits `POST /api/v1/payments` with explicit `Idempotency-Key` header.
+ * @param {boolean} isReplay - Re-submits the existing key and payment reference to verify deduplication.
+ */
+async function submitPaymentCapture(isReplay = false) {
+  if (IngestionState.isSubmitting) {
+    return null;
+  }
+
+  const keyInput = document.getElementById('ingest-idempotency-key');
+  const refInput = document.getElementById('ingest-payment-ref');
+  const amountInput = document.getElementById('ingest-amount-paise');
+  const debitSelect = document.getElementById('ingest-debit-account');
+  const creditSelect = document.getElementById('ingest-credit-account');
+  const descInput = document.getElementById('ingest-description');
+  const captureBtn = document.getElementById('btn-capture-payment');
+  const replayBtn = document.getElementById('btn-replay-payment');
+  const resultBox = document.getElementById('ingest-result-box');
+
+  if (!keyInput || !refInput || !amountInput || !debitSelect || !creditSelect || !descInput || !resultBox) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Select an Ingestion or Admin persona before capturing payments.');
+    return null;
+  }
+
+  let idempotencyKey = (keyInput.value || '').trim();
+  if (!idempotencyKey && !isReplay) {
+    idempotencyKey = regenerateIdempotencyKey();
+  }
+  const paymentRef = (refInput.value || '').trim();
+  const amountPaise = Number(amountInput.value);
+  const clearingAccountId = (debitSelect.value || '').trim();
+  const sourceAccountId = (creditSelect.value || '').trim();
+  const description = (descInput.value || '').trim();
+
+  if (!idempotencyKey || !paymentRef || !clearingAccountId || !sourceAccountId || !description || !Number.isInteger(amountPaise) || amountPaise <= 0) {
+    showToast('warn', 'Validation Error', 'Provide valid Idempotency-Key, Payment Ref, positive integer Paise, Debit/Credit accounts, and description.');
+    return null;
+  }
+
+  IngestionState.isSubmitting = true;
+  if (captureBtn) {
+    captureBtn.disabled = true;
+  }
+  if (replayBtn) {
+    replayBtn.disabled = true;
+  }
+
+  const payload = {
+    referenceId: paymentRef,
+    sourceAccountId,
+    clearingAccountId,
+    amountPaise,
+    description,
+  };
+
+  try {
+    const data = await apiFetch('/api/v1/payments', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const previouslySeenJournalId = IngestionState.capturedByKey[idempotencyKey];
+    const isIdempotentReplay = Boolean(
+      isReplay || (previouslySeenJournalId && previouslySeenJournalId === data.journalEntryId),
+    );
+    IngestionState.capturedByKey[idempotencyKey] = data.journalEntryId;
+
+    const statusBadgeClass = isIdempotentReplay
+      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+      : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+    const statusLabel = isIdempotentReplay ? 'IDEMPOTENT REPLAY' : 'NEW POSTING';
+
+    resultBox.className = 'mt-4 rounded-lg border border-slate-700 bg-slate-950/90 p-3 text-xs space-y-1.5';
+    resultBox.innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <span class="inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-semibold ${statusBadgeClass}">
+          ${statusLabel}
+        </span>
+        <span class="mono-code text-[11px] text-slate-400">${escapeHtml(data.entryType || 'PAYMENT')}</span>
+      </div>
+      <div class="grid grid-cols-1 gap-1 pt-1 text-[11px]">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-slate-400">Journal Entry ID:</span>
+          <span class="mono-code text-slate-200 select-all">${escapeHtml(data.journalEntryId || '—')}</span>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-slate-400">Payment Ref:</span>
+          <span class="mono-code text-sky-300">${escapeHtml(data.referenceId || paymentRef)}</span>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-slate-400">Idempotency-Key:</span>
+          <span class="mono-code text-slate-300 truncate max-w-[220px]" title="${escapeHtml(idempotencyKey)}">${escapeHtml(idempotencyKey)}</span>
+        </div>
+      </div>
+    `;
+    resultBox.classList.remove('hidden');
+
+    if (isIdempotentReplay) {
+      showToast(
+        'info',
+        'Idempotent Replay Confirmed',
+        `Returned existing journal ${data.journalEntryId} with zero duplicate posting.`,
+      );
+    } else {
+      showToast(
+        'success',
+        'Payment Captured',
+        `${paymentRef} (${formatPaise(amountPaise)}) posted as journal ${data.journalEntryId}.`,
+      );
+    }
+
+    await loadAccounts();
+    return data;
+  } catch (error) {
+    const status = error && error.status;
+    resultBox.classList.remove('hidden');
+
+    if (status === 403) {
+      resultBox.className = 'mt-4 rounded-lg border border-rose-500/40 bg-rose-950/40 p-3 text-xs space-y-1 text-rose-200';
+      resultBox.innerHTML = `
+        <div class="font-semibold text-rose-300">403 Forbidden — Active persona lacks payment ingestion permission</div>
+        <p class="text-[11px] text-rose-200/90">
+          <span class="mono-code">POST /api/v1/payments</span> requires <span class="mono-code font-semibold">INGESTION</span> or <span class="mono-code font-semibold">ADMIN</span> role. Switch persona to <span class="font-semibold text-white">Ingestion</span> or <span class="font-semibold text-white">Admin</span> above and retry.
+        </p>
+      `;
+      showToast(
+        'error',
+        '403 Forbidden',
+        'Current persona cannot ingest payments. Switch to Ingestion (svc.ingestion) or Admin (admin.dave).',
+      );
+    } else if (status === 409) {
+      resultBox.className = 'mt-4 rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 text-xs space-y-1 text-amber-200';
+      resultBox.innerHTML = `
+        <div class="font-semibold text-amber-300">409 Conflict — Canonical SHA-256 Payload Mismatch</div>
+        <p class="text-[11px] text-amber-200/90">${escapeHtml(error.detail || 'Idempotency-Key was already used with a different request payload.')}</p>
+      `;
+      showToast('error', '409 Idempotency Conflict', error.detail || 'Idempotency-Key reused with mutated payload.');
+    } else {
+      resultBox.className = 'mt-4 rounded-lg border border-rose-500/40 bg-rose-950/40 p-3 text-xs space-y-1 text-rose-200';
+      resultBox.innerHTML = `
+        <div class="font-semibold text-rose-300">${escapeHtml((error && error.title) || 'Payment Capture Error')}</div>
+        <p class="text-[11px] text-rose-200/90">${escapeHtml((error && (error.detail || error.message)) || 'Request failed')}</p>
+      `;
+      showToast('error', 'Payment Capture Failed', (error && (error.detail || error.message)) || 'Unable to capture payment');
+    }
+    return null;
+  } finally {
+    IngestionState.isSubmitting = false;
+    if (captureBtn) {
+      captureBtn.disabled = false;
+    }
+    if (replayBtn) {
+      replayBtn.disabled = false;
+    }
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
+  regenerateIdempotencyKey();
+
+  const amountInput = document.getElementById('ingest-amount-paise');
+  if (amountInput) {
+    amountInput.addEventListener('input', updateIngestAmountPreview);
+  }
+  updateIngestAmountPreview();
+
   loadDemoState();
   renderSeedBar();
 
