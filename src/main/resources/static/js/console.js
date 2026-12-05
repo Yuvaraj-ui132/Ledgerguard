@@ -33,6 +33,14 @@ const IngestionState = {
   isSubmitting: false,
 };
 
+const JournalsState = {
+  items: [],
+  reversedIds: new Set(),
+  targetJournalId: null,
+  targetReferenceId: null,
+  isReversing: false,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -124,6 +132,7 @@ async function switchPersona(username, roles, options = {}) {
       showToast('success', 'Persona Switched', `${data.username} [${(data.roles || []).join(', ')}] active`);
     }
     await loadAccounts();
+    await loadJournals();
     return true;
   } catch (error) {
     if (!silent) {
@@ -184,7 +193,7 @@ function applyManualJwt() {
   input.value = '';
   revealManualJwtDrawer(false);
   showToast('success', 'Custom JWT Applied', `${claims.sub} [${normalizedRoles.join(', ')}] active`);
-  loadAccounts();
+  Promise.resolve(loadAccounts()).then(() => loadJournals());
 }
 
 function decodeJwtClaims(token) {
@@ -732,8 +741,9 @@ async function copyAccountUuid(uuid, code) {
   showToast('info', `Account UUID (${code})`, uuid);
 }
 
-window.addEventListener('ledgerguard:demo-seeded', () => {
-  loadAccounts();
+window.addEventListener('ledgerguard:demo-seeded', async () => {
+  await loadAccounts();
+  await loadJournals();
 });
 
 /**
@@ -941,6 +951,7 @@ async function submitPaymentCapture(isReplay = false) {
     }
 
     await loadAccounts();
+    await loadJournals();
     return data;
   } catch (error) {
     const status = error && error.status;
@@ -986,6 +997,290 @@ async function submitPaymentCapture(isReplay = false) {
   }
 }
 
+const JOURNAL_TYPE_BADGES = {
+  PAYMENT: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
+  ADJUSTMENT: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  REVERSAL: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+};
+
+function resolveAccountLabel(accountId) {
+  const idStr = String(accountId || '');
+  const matched = AccountsState.find((acc) => String(acc.id) === idStr);
+  if (matched && matched.code) {
+    return matched.code;
+  }
+  return idStr.length > 14 ? `${idStr.slice(0, 8)}…${idStr.slice(-4)}` : (idStr || 'UNKNOWN');
+}
+
+function formatJournalTimestamp(isoString) {
+  if (!isoString) {
+    return '—';
+  }
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return String(isoString);
+  }
+  return date.toLocaleString('en-IN', {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
+function extractReversedReferences(journals) {
+  const refs = new Set();
+  journals.forEach((j) => {
+    if (String(j.entryType || '').toUpperCase() === 'REVERSAL' && typeof j.description === 'string') {
+      const match = /^Reversal of (.+?):\s/.exec(j.description);
+      if (match && match[1]) {
+        refs.add(match[1].trim().toUpperCase());
+      }
+    }
+  });
+  return refs;
+}
+
+/**
+ * Fetches recent paginated journal entries from GET /api/v1/journals and renders #journals-table-body.
+ */
+async function loadJournals() {
+  const emptyStateEl = document.getElementById('journals-empty-state');
+  const tableWrapperEl = document.getElementById('journals-table-wrapper');
+  const tbodyEl = document.getElementById('journals-table-body');
+  const countBadgeEl = document.getElementById('journals-count-badge');
+  const refreshBtn = document.getElementById('btn-refresh-journals');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !countBadgeEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    JournalsState.items = [];
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    countBadgeEl.textContent = 'Auth Required';
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const pageData = await apiFetch('/api/v1/journals?page=0&size=25');
+    const journals = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    JournalsState.items = journals;
+
+    const totalElements = typeof (pageData && pageData.totalElements) === 'number'
+      ? pageData.totalElements
+      : journals.length;
+    countBadgeEl.textContent = `${totalElements} Journal${totalElements === 1 ? '' : 's'}`;
+
+    if (journals.length === 0) {
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      return [];
+    }
+
+    const reversedRefs = extractReversedReferences(journals);
+
+    tbodyEl.innerHTML = journals.map((journal) => {
+      const entryType = String(journal.entryType || 'PAYMENT').toUpperCase();
+      const typeBadgeClass = JOURNAL_TYPE_BADGES[entryType] || 'bg-slate-800 text-slate-300 border-slate-700';
+      const refUpper = String(journal.referenceId || '').trim().toUpperCase();
+      const isReversed = Boolean(
+        journal.status === 'REVERSED'
+        || JournalsState.reversedIds.has(String(journal.id))
+        || (entryType !== 'REVERSAL' && refUpper && reversedRefs.has(refUpper)),
+      );
+
+      const postings = Array.isArray(journal.postings) ? journal.postings : [];
+      const legsHtml = postings.map((p) => {
+        const isDebit = String(p.direction || '').toUpperCase() === 'DEBIT';
+        const dirClass = isDebit
+          ? 'text-sky-300 bg-sky-500/10 border-sky-500/30'
+          : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30';
+        const dirShort = isDebit ? 'DR' : 'CR';
+        const accountLabel = resolveAccountLabel(p.accountId);
+        return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] mono-code ${dirClass}">${dirShort} ${escapeHtml(accountLabel)} ${escapeHtml(formatPaise(p.amountPaise))}</span>`;
+      }).join(' <span class="text-slate-600">/</span> ');
+
+      let statusHtml;
+      if (entryType === 'REVERSAL') {
+        statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold bg-rose-500/15 text-rose-300 border-rose-500/40">CONTRA</span>';
+      } else if (isReversed) {
+        statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold bg-amber-500/15 text-amber-300 border-amber-500/40">REVERSED</span>';
+      } else {
+        statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border-emerald-500/40">ACTIVE</span>';
+      }
+
+      const disableReverse = isReversed || entryType === 'REVERSAL';
+      const disabledTitle = entryType === 'REVERSAL'
+        ? 'Reversal contra-entries cannot be reversed'
+        : (isReversed ? 'Journal entry has already been reversed' : 'Post immutable contra-entry reversal');
+
+      return `
+        <tr class="hover:bg-slate-900/70 transition-colors">
+          <td class="px-3 py-2.5 mono-code text-[11px] text-slate-400 whitespace-nowrap">${escapeHtml(formatJournalTimestamp(journal.createdAt))}</td>
+          <td class="px-3 py-2.5 whitespace-nowrap">
+            <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold tracking-wide ${typeBadgeClass}">
+              ${escapeHtml(entryType)}
+            </span>
+          </td>
+          <td class="px-3 py-2.5 max-w-[220px]">
+            <div class="mono-code text-slate-100 font-medium truncate" title="${escapeHtml(journal.referenceId)}">${escapeHtml(journal.referenceId)}</div>
+            <div class="text-[11px] text-slate-400 truncate" title="${escapeHtml(journal.description || '')}">${escapeHtml(journal.description || '')}</div>
+          </td>
+          <td class="px-3 py-2.5">
+            <div class="flex flex-wrap items-center gap-1">${legsHtml || '<span class="text-slate-500">—</span>'}</div>
+          </td>
+          <td class="px-3 py-2.5 whitespace-nowrap">${statusHtml}</td>
+          <td class="px-3 py-2.5 text-right whitespace-nowrap">
+            <button type="button" onclick="openReversalModal('${escapeHtml(journal.id)}', '${escapeHtml(journal.referenceId)}')" ${disableReverse ? 'disabled' : ''} title="${escapeHtml(disabledTitle)}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-950/40 text-[11px] font-medium text-rose-200 transition">
+              Reverse
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tableWrapperEl.classList.remove('hidden');
+    emptyStateEl.classList.add('hidden');
+    return journals;
+  } catch (error) {
+    countBadgeEl.textContent = 'Load Error';
+    showToast('error', 'Failed to Load Journals', (error && (error.detail || error.message)) || 'Unable to query /api/v1/journals');
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Opens `#reversal-modal` populated with the target journal ID and reference.
+ */
+function openReversalModal(journalId, referenceId) {
+  const modal = document.getElementById('reversal-modal');
+  const idEl = document.getElementById('reversal-modal-journal-id');
+  const refEl = document.getElementById('reversal-modal-reference-id');
+  const reasonInput = document.getElementById('reversal-reason-input');
+  if (!modal || !idEl || !refEl || !reasonInput) {
+    return;
+  }
+
+  JournalsState.targetJournalId = journalId;
+  JournalsState.targetReferenceId = referenceId;
+  idEl.textContent = journalId || '—';
+  refEl.textContent = referenceId || '—';
+  if (!reasonInput.value || !reasonInput.value.trim()) {
+    reasonInput.value = 'Customer refund / operational contra-entry';
+  }
+  modal.classList.remove('hidden');
+  reasonInput.focus();
+}
+
+/**
+ * Closes `#reversal-modal` and clears active reversal target.
+ */
+function closeReversalModal() {
+  const modal = document.getElementById('reversal-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+  }
+  JournalsState.targetJournalId = null;
+  JournalsState.targetReferenceId = null;
+}
+
+/**
+ * Submits POST /api/v1/journals/{id}/reverse with a fresh Idempotency-Key and `{ reason }`.
+ */
+async function submitJournalReversal() {
+  if (JournalsState.isReversing || !JournalsState.targetJournalId) {
+    return null;
+  }
+
+  const reasonInput = document.getElementById('reversal-reason-input');
+  const confirmBtn = document.getElementById('btn-confirm-reversal');
+  const reason = reasonInput ? reasonInput.value.trim() : '';
+  if (!reason) {
+    showToast('warn', 'Validation Error', 'Provide a non-blank reversal reason.');
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Admin (admin.dave) before reversing journals.');
+    return null;
+  }
+
+  const journalId = JournalsState.targetJournalId;
+  const referenceId = JournalsState.targetReferenceId || journalId;
+  const idempotencyKey = `rev-${journalId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  JournalsState.isReversing = true;
+  if (confirmBtn) {
+    confirmBtn.disabled = true;
+  }
+
+  try {
+    const data = await apiFetch(`/api/v1/journals/${encodeURIComponent(journalId)}/reverse`, {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({ reason }),
+    });
+
+    JournalsState.reversedIds.add(String(journalId));
+    closeReversalModal();
+    showToast(
+      'success',
+      'Contra-Entry Reversal Posted',
+      `Reversed ${referenceId} via ${data.referenceId || data.id}.`,
+    );
+    await loadAccounts();
+    await loadJournals();
+    return data;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Admin Role Required',
+        'Journal reversal requires ADMIN (admin.dave) or INGESTION role. Switch persona to Admin above and retry.',
+      );
+    } else if (status === 409) {
+      if (String((error && error.detail) || '').toLowerCase().includes('already reversed')) {
+        JournalsState.reversedIds.add(String(journalId));
+      }
+      closeReversalModal();
+      showToast('error', '409 Reversal Conflict', (error && error.detail) || 'Journal entry cannot be reversed.');
+      await loadJournals();
+    } else {
+      showToast('error', 'Reversal Failed', (error && (error.detail || error.message)) || 'Unable to reverse journal');
+    }
+    return null;
+  } finally {
+    JournalsState.isReversing = false;
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+    }
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    const modal = document.getElementById('reversal-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      closeReversalModal();
+    }
+  }
+});
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
@@ -1003,6 +1298,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (restored) {
     renderPersonaBar();
     await loadAccounts();
+    await loadJournals();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });
