@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LedgerGuard — Autonomous Financial Ledger & AI Reconciliation Console</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/css/console.css" />
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased selection:bg-sky-500/30 selection:text-sky-200">
+
+  <!-- Toast Notification Banner -->
+  <div id="toast-banner" class="hidden fixed top-4 right-4 z-50 max-w-md w-full shadow-2xl rounded-xl border px-4 py-3 text-sm backdrop-blur" role="status" aria-live="polite">
+    <div class="flex items-start justify-between gap-3">
+      <div class="space-y-0.5">
+        <p id="toast-title" class="font-semibold"></p>
+        <p id="toast-detail" class="text-xs opacity-90 break-words"></p>
+      </div>
+      <button type="button" onclick="hideToast()" class="text-xs opacity-70 hover:opacity-100 px-1.5 py-0.5 rounded" aria-label="Dismiss notification">&times;</button>
+    </div>
+  </div>
+
+  <!-- Top Header Bar -->
+  <header class="border-b border-slate-800 bg-slate-900/95 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div class="flex items-start sm:items-center gap-3.5">
+          <div class="h-10 w-10 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4" />
+            </svg>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h1 class="text-lg sm:text-xl font-bold tracking-tight text-slate-100">
+                LedgerGuard — Autonomous Financial Ledger &amp; AI Reconciliation Console
+              </h1>
+              <span id="env-badge" class="badge badge-pending-checker mono-code">LOCAL SANDBOX</span>
+            </div>
+            <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
+              Double-Entry Paise Accounting &bull; 3-Pass Settlement Engine &bull; Guardrailed Spring AI &bull; Four-Eyes Governance
+            </p>
+          </div>
+        </div>
+
+        <!-- Persona & Demo Seeder Slots -->
+        <div class="flex flex-wrap items-center gap-3">
+          <div id="persona-bar" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
+            <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500">Persona</span>
+            <span class="mono-code text-slate-300">Unauthenticated</span>
+          </div>
+          <div id="seed-bar" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
+            <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500">Demo Sandbox</span>
+            <span class="mono-code text-slate-300">Ready</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Workspace Navigation Tabs -->
+      <nav class="mt-4 -mb-4 flex overflow-x-auto gap-1" aria-label="Workspace Sections">
+        <button id="nav-tab-ledger" type="button" data-tab="tab-ledger" onclick="switchTab('tab-ledger')" class="nav-tab tab-active px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+          1. Double-Entry Ledger &amp; Ingestion
+        </button>
+        <button id="nav-tab-recon" type="button" data-tab="tab-recon" onclick="switchTab('tab-recon')" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+          2. 3-Pass Reconciliation &amp; AI Triage
+        </button>
+        <button id="nav-tab-approvals" type="button" data-tab="tab-approvals" onclick="switchTab('tab-approvals')" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+          3. Four-Eyes Maker-Checker Queue
+        </button>
+        <button id="nav-tab-audit" type="button" data-tab="tab-audit" onclick="switchTab('tab-audit')" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+          4. SHA-256 Audit Chain &amp; Outbox DLQ
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+    <!-- Tab 1: Double-Entry Ledger & Ingestion -->
+    <section id="tab-ledger" class="tab-panel space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div id="ledger-accounts-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">Chart of Accounts &amp; Live Paise Balances</h2>
+              <p class="text-xs text-slate-400">Ascending-UUID pessimistic row locking with debit/credit normal semantics</p>
+            </div>
+            <span class="badge badge-pass">ACID Zero-Sum</span>
+          </div>
+          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+            Accounts table placeholder — hydrated in Ledger UI step.
+          </div>
+        </div>
+
+        <div id="ledger-ingestion-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">Idempotent Payment &amp; Journal Ingestion</h2>
+              <p class="text-xs text-slate-400">SHA-256 canonical request lock + transactional outbox enqueue</p>
+            </div>
+            <span class="badge badge-pending-checker mono-code">Idempotency-Key</span>
+          </div>
+          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+            Payment capture &amp; recent journal entries placeholder — hydrated in Ledger UI step.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 3-Pass Reconciliation & AI Triage -->
+    <section id="tab-recon" class="tab-panel hidden space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div id="recon-upload-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">Settlement CSV / Batch Upload</h2>
+              <p class="text-xs text-slate-400">Pass 1 Exact &bull; Pass 2 MDR+GST Tolerance &bull; Pass 3 Fuzzy Window</p>
+            </div>
+            <span class="badge badge-pending-checker">3-Pass Engine</span>
+          </div>
+          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+            Settlement CSV upload &amp; batch summary placeholder — hydrated in Reconciliation UI step.
+          </div>
+        </div>
+
+        <div id="recon-breaks-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">Reconciliation Breaks Queue</h2>
+              <p class="text-xs text-slate-400">Residual breaks awaiting guardrailed AI triage &amp; Maker submission</p>
+            </div>
+            <span class="badge badge-open">OPEN BREAKS</span>
+          </div>
+          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+            Break queue placeholder — hydrated in Reconciliation &amp; AI Triage UI step.
+          </div>
+        </div>
+      </div>
+
+      <div id="ai-triage-drawer" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+          <div>
+            <h2 class="text-base font-semibold text-slate-100">AI Triage Proposal &amp; pgvector Precedents Drawer</h2>
+            <p class="text-xs text-slate-400">PII-redacted inspection, historical cosine precedents, and 5 deterministic policy guardrails</p>
+          </div>
+          <span class="badge badge-warning">READ-ONLY COPILOT</span>
+        </div>
+        <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+          AI triage evidence &amp; policy guardrail inspector placeholder — hydrated in AI Triage UI step.
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Four-Eyes Maker-Checker Queue -->
+    <section id="tab-approvals" class="tab-panel hidden space-y-6">
+      <div id="approvals-queue-panel" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+          <div>
+            <h2 class="text-base font-semibold text-slate-100">Four-Eyes Maker-Checker Approval Queue</h2>
+            <p class="text-xs text-slate-400">JWT subject anti-spoofing, distinct Maker/Checker enforcement, and atomic ADJUSTMENT posting</p>
+          </div>
+          <span class="badge badge-pending-checker">FOUR-EYES GOVERNANCE</span>
+        </div>
+        <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+          Pending approvals queue placeholder — hydrated in Approvals UI step.
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: SHA-256 Audit Chain & Outbox DLQ -->
+    <section id="tab-audit" class="tab-panel hidden space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div id="audit-chain-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">SHA-256 Hash-Chained Audit Trail &amp; Trial Balance</h2>
+              <p class="text-xs text-slate-400">Tamper-evident PostgreSQL append-only log &amp; real-time accounting equation check</p>
+            </div>
+            <span class="badge badge-pass">CHAIN VERIFIER</span>
+          </div>
+          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+            Audit chain explorer &amp; trial-balance summary placeholder — hydrated in Audit UI step.
+          </div>
+        </div>
+
+        <div id="outbox-dlq-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+            <div>
+              <h2 class="text-base font-semibold text-slate-100">Transactional Outbox &amp; Kafka Dead-Letter Queue</h2>
+              <p class="text-xs text-slate-400">ADMIN-only DLQ inspection &amp; audited replay trigger</p>
+            </div>
+            <span class="badge badge-blocked">ADMIN DLQ</span>
+          </div>
+          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+            Dead-letter events placeholder — hydrated in Audit &amp; DLQ UI step.
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="/js/console.js"></script>
+</body>
+</html>
