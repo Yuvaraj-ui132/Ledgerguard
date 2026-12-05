@@ -144,21 +144,25 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 
 | Method | Path | Required JWT Role(s) | Purpose |
 | :--- | :--- | :--- | :--- |
+| `GET` | `/`, `/index.html`, `/css/**`, `/js/**` | Public (`permitAll`) | Ops & Audit Command Center web console assets |
 | `GET` | `/actuator/health`, `/actuator/info` | Public (`permitAll`) | Liveness/readiness & app info |
 | `GET` | `/swagger-ui.html`, `/v3/api-docs/**` | Public (`permitAll`) | OpenAPI 3 specification & Swagger UI |
+| `POST` | `/api/v1/dev/token` | Public in `!prod` (`@Profile("!prod")`) | Mint short-lived HS256 dev JWTs for local testing |
+| `POST` | `/api/v1/dev/seed-demo` | Public in `!prod` (`@Profile("!prod")`) | Idempotently seed 4 demo accounts, 3 Razorpay payments, and sample CSV |
 | `POST` | `/api/v1/accounts` | `INGESTION`, `ADMIN` | Create a ledger account (`ASSET`, `LIABILITY`, `REVENUE`, `EXPENSE`, `CLEARING`) |
 | `POST` | `/api/v1/journals` | `INGESTION`, `ADMIN` | Idempotently post a multi-leg balanced journal entry (`Idempotency-Key` required) |
 | `POST` | `/api/v1/journals/{journalId}/reverse` | `INGESTION`, `ADMIN` | Idempotently post an immutable contra-entry `REVERSAL` journal (`Idempotency-Key` required) |
 | `POST` | `/api/v1/payments` | `INGESTION`, `ADMIN` | Idempotently capture a 2-leg `PAYMENT` journal (`Idempotency-Key` required) |
-| `GET` | `/api/v1/accounts`, `/api/v1/accounts/{id}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | List or inspect ledger accounts and live balances |
+| `GET` | `/api/v1/accounts`, `/api/v1/accounts/{id}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated listing or inspection of ledger accounts and live paise balances |
+| `GET` | `/api/v1/journals` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated listing of recent double-entry journals and debit/credit legs |
 | `POST` | `/api/v1/reconciliation/batches/upload` | `OPS_MAKER`, `ADMIN` | Upload CSV settlement batch and execute 3-pass matching engine |
 | `POST` | `/api/v1/reconciliation/batches` | `OPS_MAKER`, `ADMIN` | Ingest JSON settlement batch and execute 3-pass matching engine |
-| `GET` | `/api/v1/reconciliation/batches/{batchId}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Inspect batch match counts, settlement items, and breaks |
-| `GET` | `/api/v1/reconciliation/breaks?status=OPEN` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Query reconciliation breaks (optionally filtered by `BreakStatus`) |
+| `GET` | `/api/v1/reconciliation/batches`, `GET .../batches/{batchId}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | List recent settlement batches or inspect match counts, items, and breaks |
+| `GET` | `/api/v1/reconciliation/breaks?status=OPEN` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated reconciliation breaks query (optionally filtered by `BreakStatus`) |
 | `POST` | `/api/v1/triage/breaks/{breakId}` | `OPS_MAKER`, `ADMIN` | Run guardrailed AI break triage (`OPEN` → `AI_TRIAGED`) |
 | `POST` | `/api/v1/approvals` | `OPS_MAKER`, `ADMIN` | Submit validated proposal for Checker review (`PENDING_APPROVAL`) |
 | `POST` | `/api/v1/approvals/{approvalId}/decision` | `OPS_CHECKER`, `ADMIN` | Checker `APPROVE` (posts `ADJUSTMENT` + resolves break) or `REJECT` |
-| `GET` | `/api/v1/approvals?status=PENDING_CHECKER` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | List maker-checker approval requests |
+| `GET` | `/api/v1/approvals?status=PENDING_CHECKER` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Paginated maker-checker approval queue |
 | `GET` | `/api/v1/audit/events` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Paginated view of append-only hash-chained audit events |
 | `GET` | `/api/v1/audit/verify-integrity` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Walk SHA-256 audit chain and detect tampering |
 | `GET` | `/api/v1/audit/summary` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN` | Real-time ledger trial-balance equation & audit-chain summary |
@@ -167,25 +171,57 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 
 ---
 
+## Interactive Ops & Audit Command Center UI
+
+LedgerGuard includes an embedded, zero-build dark-mode web console served directly by Spring Boot at **`http://localhost:8080/`** ([`index.html`](src/main/resources/static/index.html), [`console.js`](src/main/resources/static/js/console.js), [`console.css`](src/main/resources/static/css/console.css)).
+
+### 30-Second Local Walkthrough (`!prod` Sandbox)
+1. **1-Click Operator Persona Switcher:** Auto-authenticates locally as `ops.alice` (`OPS_MAKER`) via `POST /api/v1/dev/token`, with instant toolbar switching across **`Ops Maker`**, **`Ops Checker`**, **`Auditor`**, **`Admin`**, and **`Ingestion`** (plus a **Custom JWT** drawer for `prod` deployments where `/api/v1/dev/**` is disabled).
+2. **1-Click Demo Sandbox Seeder:** Click **`Seed Demo Ledger & Sample CSV`** (`POST /api/v1/dev/seed-demo`) to idempotently create the 4 canonical double-entry accounts (`DEMO_SETTLEMENT_CLEARING`, `DEMO_MERCHANT_PAYABLE`, `DEMO_GATEWAY_FEE_EXPENSE`, `DEMO_GST_INPUT_CREDIT`), 3 sample Razorpay payments, and a cached sample settlement CSV (`sessionStorage` + click-to-copy UUIDs).
+3. **Live Chart of Accounts & Trial Balance Verification:** Queries `GET /api/v1/accounts`, displays integer paise + formatted INR (`₹`) balances with category badges, and verifies `Debits == Credits` (`BALANCED`) in real time.
+4. **Idempotent Payment Ingestion & Replay Sandbox:** Switch to **`Ingestion`** (`svc.ingestion`) or **`Admin`** (`admin.dave`) and submit `POST /api/v1/payments` with generated `Idempotency-Key` headers. Click **`Replay Same Idempotency Key`** to verify duplicate suppression (`IDEMPOTENT REPLAY` with the same `journalEntryId` and unchanged balances, or `409 Conflict` on payload mutation).
+5. **Immutable Double-Entry Journals & Contra-Entry Reversal:** Queries `GET /api/v1/journals`, inspects formatted `DR`/`CR` posting legs, and triggers **`Reverse`** (`POST /api/v1/journals/{id}/reverse` as `Admin` / `Ingestion`) via the reversal modal to append a new mirrored `REVERSAL` contra-entry without mutating posted history.
+
+> **UI Build Progress:** Track 4A/4B (`Commits #1–#31` — Dev Sandbox APIs, Read Query Endpoints, JWT Persona Bar, Demo Seeder, Accounts + Trial Balance Table, Payment Ingestion Sandbox, and Recent Journals + Reversal Modal) is live. Tabs 2–4 (**3-Pass Reconciliation CSV Upload & AI Triage**, **Four-Eyes Approval Queue**, and **SHA-256 Audit Chain & Outbox DLQ**) have all backend APIs tested and ready and are scheduled for the next UI track.
+
+---
+
 ## Verified Test Suite & Invariants
 
-All **23 tests across 13 test classes** pass (`0` failures, `0` errors, `0` skipped) via `mvn clean test` against real **Testcontainers PostgreSQL 16 + pgvector** (`pgvector/pgvector:pg16`), **Apache Kafka KRaft** (`apache/kafka-native:3.8.0`), and **Hibernate `ddl-auto=validate`**:
+LedgerGuard separates fast non-Docker tests (**28 tests across 13 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests"`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
 
-| Test Class | Tests | Verified Invariants |
+### Unit, Controller & Spring Modulith Suites (`*Test`, `*Tests`)
+
+| Test Class | Tests | Scope Verified |
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
-| `LedgerSchemaInvariantIT` | 4 | Flyway `V1`–`V9` clean execution (`pgvector` HNSW index included); PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
-| `IdempotencyAndOutboxIT` | 2 | Idempotent `201` replay with reordered JSON keys, `409 Conflict` on mutated payload with same `Idempotency-Key`, `PENDING` outbox row persistence, `422` overdraft guard, and `/payments`. |
-| `JournalReversalIT` | 2 | Atomic contra-entry `REVERSAL` posting (`reversedJournalId` + `reversalReason`), `403` RBAC protection, idempotent `201` & direct facade replay, `409` duplicate/reversal-of-reversal/conflicting-reason guards, `422` overdraft guard, and `JournalEntryReversed`/`JOURNAL_ENTRY_REVERSED` emission. |
-| `KafkaOutboxEndToEndIT` | 1 | Real Testcontainers Kafka relay to `PUBLISHED`, `processed_inbox_events` primary-key deduplication under duplicate delivery, poison-pill consumer & batch non-starvation resilience, 5-failure backoff to `DEAD_LETTER`, `403` RBAC on `/api/v1/outbox/**`, `409`/`404` non-DLQ replay guards, and `ADMIN` replay (`actor_id` audited) back to `PUBLISHED`. |
-| `ConcurrentDeadlockStressIT` | 1 | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) succeed **100/100** with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
-| `ReconciliationEngineIT` | 1 | 5-row CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (MDR + GST `MATCHED_FEE_ADJUSTED`), Pass 3 (bank narration + 26h drift `MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch `DUPLICATE_SETTLEMENT` / `TIMESTAMP_OUT_OF_WINDOW`. |
-| `BreakEmbeddingServiceTest` | 2 | Deterministic L2-normalized 64-dim vector projection, PII stripping before embedding, `[...]` pgvector formatting, and cosine-similarity ranking. |
-| `BreakMemoryServiceTest` | 3 | Zero-norm / punctuation-only unit-vector fallback without `NaN`, PII redaction prior to `normalized_pattern` & `rationale` persistence, and idempotent `ON CONFLICT (break_id)` memory capture + query limit clamping. |
-| `TriagePolicyGuardrailServiceTest` | 3 | Unit verification of `< 0.70` low-confidence forced escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and hallucinated account UUID rejection. |
-| `TriageAndMakerCheckerIT` | 1 | Guardrail blocking, Four-Eyes enforcement, Checker approval posting + `BreakAdjustmentApproved` outbox, closed-loop `resolved_break_memories` capture (`similarity > 0.70` RAG hit on second similar break), and `REJECT` exclusion. |
-| `TriageRedTeamEvalIT` | 1 | 25-case benchmark & adversarial red-team suite (`10/10` valid accuracy, `15/15` guardrail containment across low-confidence/prompt-injection/hallucinations, `8/8` PII redaction), generating [`docs/AI_EVAL_SCORECARD.md`](docs/AI_EVAL_SCORECARD.md). |
-| `AuditChainTamperIT` | 1 | `401` on missing/expired JWTs, `403` RBAC enforcement, `403` Maker/Checker JWT `sub` anti-spoofing, `/api/v1/audit/summary` trial-balance check, PostgreSQL trigger blocking direct `UPDATE`, and `/api/v1/audit/verify-integrity` catching tampered row at `firstCorruptedSequence=2` (`CHAIN_COMPROMISED`). |
+| `SecurityStaticAssetsTest` | 2 | Unauthenticated access permitted for static UI (`/`, `/index.html`, `/css/**`, `/js/**`) while `/api/v1/**` stays strict. |
+| `DevAuthControllerTest` | 3 | `POST /api/v1/dev/token` JWT claims, TTL clamping, and unknown-role `400` validation. |
+| `DevJwtDtoValidationTest` | 3 | Bean validation bounds on dev token DTOs. |
+| `DevDemoControllerTest` | 1 | `POST /api/v1/dev/seed-demo` delegation and HTTP `200 OK` response contract. |
+| `DemoDataSeederServiceTest` | 2 | Idempotent seeding of 4 canonical demo accounts, 3 payments, and sample Razorpay CSV. |
+| `AccountListControllerTest` | 2 | Paginated `GET /api/v1/accounts` response mapping and RBAC enforcement. |
+| `JournalListControllerTest` | 2 | Paginated `GET /api/v1/journals` response mapping and RBAC enforcement. |
+| `ReconciliationListControllerTest` | 2 | Paginated `GET /api/v1/reconciliation/batches` & `/breaks` listings and `BreakStatus` validation. |
+| `ApprovalListControllerTest` | 2 | Paginated `GET /api/v1/approvals` queue filtering and `400` enum validation. |
+| `BreakEmbeddingServiceTest` | 2 | Deterministic L2-normalized 64-dim vector projection, PII stripping before embedding, and pgvector formatting. |
+| `BreakMemoryServiceTest` | 3 | Zero-norm fallback without `NaN`, PII redaction prior to persistence, and idempotent `ON CONFLICT (break_id)` upsert. |
+| `TriagePolicyGuardrailServiceTest` | 3 | `< 0.70` low-confidence escalation/blocking, `> 500_000` paise `REQUIRES_SENIOR_APPROVAL`, and invalid account rejection. |
+
+### Testcontainers PostgreSQL 16 + pgvector & Kafka KRaft Integration Suites (`*IT`)
+
+| Test Class | Verified Invariants |
+| :--- | :--- |
+| `OpsCommandCenterApiIT` | Real PostgreSQL + Flyway `V1`–`V9` verification for `POST /api/v1/dev/token`, `POST /api/v1/dev/seed-demo`, and paginated `/accounts`, `/journals`, `/reconciliation/**`, `/approvals` endpoints. |
+| `LedgerSchemaInvariantIT` | Flyway `V1`–`V9` clean execution (`pgvector` HNSW index included); PostgreSQL deferred `CONSTRAINT TRIGGER` commits balanced entries and rejects unbalanced or single-leg entries at `COMMIT`. |
+| `IdempotencyAndOutboxIT` | Idempotent `201` replay with reordered JSON keys, `409 Conflict` on mutated payload with same `Idempotency-Key`, `PENDING` outbox row persistence, `422` overdraft guard, and `/payments`. |
+| `JournalReversalIT` | Atomic contra-entry `REVERSAL` posting (`reversedJournalId` + `reversalReason`), `403` RBAC protection, idempotent `201` & direct facade replay, `409` guards, `422` overdraft guard, and audit/outbox emission. |
+| `KafkaOutboxEndToEndIT` | Real Testcontainers Kafka relay to `PUBLISHED`, `processed_inbox_events` deduplication, poison-pill isolation, 5-failure `DEAD_LETTER`, `403`/`409`/`404` outbox DLQ replay guards, and audited `ADMIN` replay. |
+| `ConcurrentDeadlockStressIT` | **100 concurrent threads** (50 A → B, 50 B → A bidirectional ₹100.00 transfers) completing with **0 deadlocks**, **0 exceptions**, and `0` paise drift. |
+| `ReconciliationEngineIT` | CSV batch across Pass 1 (`MATCHED_EXACT`), Pass 2 (`MATCHED_FEE_ADJUSTED`), Pass 3 (`MATCHED_FUZZY_WINDOW`), break classification, `409` duplicate file protection, and JSON batch cases. |
+| `TriageAndMakerCheckerIT` | Guardrail blocking, Four-Eyes enforcement, Checker approval posting + `BreakAdjustmentApproved` outbox, closed-loop `resolved_break_memories` RAG hit (`similarity > 0.70`), and `REJECT` exclusion. |
+| `TriageRedTeamEvalIT` | 25-case benchmark & adversarial red-team suite (`10/10` valid accuracy, `15/15` guardrail containment, `8/8` PII redaction), generating [`docs/AI_EVAL_SCORECARD.md`](docs/AI_EVAL_SCORECARD.md). |
+| `AuditChainTamperIT` | `401`/`403` RBAC + Maker/Checker `sub` anti-spoofing, `/api/v1/audit/summary` trial balance, PostgreSQL mutation trigger, and `/api/v1/audit/verify-integrity` (`CHAIN_COMPROMISED`). |
 
 ---
 
@@ -240,7 +276,8 @@ curl -sS -X POST "http://localhost:8080/api/v1/outbox/dead-letters/${EVENT_ID}/r
    mvn spring-boot:run
    ```
 
-4. **Check Health & API Docs:**
+4. **Open the Ops Command Center UI & Docs:**
+   - Command Center UI: `http://localhost:8080/`
    - Health check: `http://localhost:8080/actuator/health`
    - Swagger UI: `http://localhost:8080/swagger-ui.html`
 
