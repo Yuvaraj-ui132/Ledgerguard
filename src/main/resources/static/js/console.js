@@ -1,9 +1,16 @@
 /**
  * LedgerGuard Ops Command Center UI Shell
- * Handles JWT AuthState persistence, 1-click persona switching, shared apiFetch, tabs, and toasts.
+ * Handles JWT AuthState persistence, 1-click persona switching, DemoState seeding, shared apiFetch, tabs, and toasts.
  */
 
 const AUTH_STORAGE_KEY = 'ledgerguard.authState';
+const DEMO_STORAGE_KEY = 'ledgerguard_demo_v1';
+const CANONICAL_DEMO_ACCOUNT_ORDER = [
+  'DEMO_SETTLEMENT_CLEARING',
+  'DEMO_MERCHANT_PAYABLE',
+  'DEMO_GATEWAY_FEE_EXPENSE',
+  'DEMO_GST_INPUT_CREDIT',
+];
 
 const AuthState = {
   token: null,
@@ -12,8 +19,16 @@ const AuthState = {
   expiresAt: null,
 };
 
+const DemoState = {
+  alreadySeeded: false,
+  accounts: {},
+  seededPaymentRefs: [],
+  sampleRazorpayCsv: '',
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
+let isSeedingDemo = false;
 
 /**
  * Loads persisted AuthState from sessionStorage if non-expired.
@@ -363,8 +378,191 @@ function hideToast() {
   }
 }
 
+/**
+ * Restores persisted DemoState from sessionStorage (`ledgerguard_demo_v1`).
+ */
+function loadDemoState() {
+  try {
+    const raw = sessionStorage.getItem(DEMO_STORAGE_KEY);
+    if (!raw) {
+      return false;
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return false;
+    }
+    DemoState.alreadySeeded = Boolean(parsed.alreadySeeded);
+    DemoState.accounts = parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {};
+    DemoState.seededPaymentRefs = Array.isArray(parsed.seededPaymentRefs) ? parsed.seededPaymentRefs : [];
+    DemoState.sampleRazorpayCsv = typeof parsed.sampleRazorpayCsv === 'string' ? parsed.sampleRazorpayCsv : '';
+    return Object.keys(DemoState.accounts).length > 0 || Boolean(DemoState.sampleRazorpayCsv);
+  } catch {
+    clearDemoState();
+    return false;
+  }
+}
+
+/**
+ * Persists DemoState into sessionStorage (`ledgerguard_demo_v1`) and updates the header badge.
+ * @param {object} seedResponse
+ */
+function saveDemoState(seedResponse) {
+  DemoState.alreadySeeded = Boolean(seedResponse && seedResponse.alreadySeeded);
+  DemoState.accounts = seedResponse && seedResponse.accounts && typeof seedResponse.accounts === 'object'
+    ? seedResponse.accounts
+    : {};
+  DemoState.seededPaymentRefs = seedResponse && Array.isArray(seedResponse.seededPaymentRefs)
+    ? seedResponse.seededPaymentRefs
+    : [];
+  DemoState.sampleRazorpayCsv = seedResponse && typeof seedResponse.sampleRazorpayCsv === 'string'
+    ? seedResponse.sampleRazorpayCsv
+    : '';
+
+  sessionStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({
+    alreadySeeded: DemoState.alreadySeeded,
+    accounts: DemoState.accounts,
+    seededPaymentRefs: DemoState.seededPaymentRefs,
+    sampleRazorpayCsv: DemoState.sampleRazorpayCsv,
+  }));
+  renderSeedBar();
+}
+
+function clearDemoState() {
+  DemoState.alreadySeeded = false;
+  DemoState.accounts = {};
+  DemoState.seededPaymentRefs = [];
+  DemoState.sampleRazorpayCsv = '';
+  sessionStorage.removeItem(DEMO_STORAGE_KEY);
+  renderSeedBar();
+}
+
+/**
+ * Calls POST /api/v1/dev/seed-demo idempotently, caches accounts + sample CSV, and broadcasts `ledgerguard:demo-seeded`.
+ */
+async function seedDemoData() {
+  if (isSeedingDemo) {
+    return null;
+  }
+
+  const button = document.getElementById('btn-seed-demo');
+  const spinner = document.getElementById('seed-demo-spinner');
+  isSeedingDemo = true;
+  if (button) {
+    button.disabled = true;
+  }
+  if (spinner) {
+    spinner.classList.remove('hidden');
+  }
+
+  try {
+    const data = await apiFetch('/api/v1/dev/seed-demo', { method: 'POST' });
+    saveDemoState(data);
+
+    const accountCount = Object.keys(DemoState.accounts).length;
+    const paymentCount = DemoState.seededPaymentRefs.length;
+    const csvReady = DemoState.sampleRazorpayCsv ? 'Sample Razorpay CSV cached.' : 'Ready.';
+
+    if (DemoState.alreadySeeded) {
+      showToast(
+        'success',
+        'Demo Data Reused (Idempotent)',
+        `${accountCount} accounts & ${paymentCount} payments already present. ${csvReady}`,
+      );
+    } else {
+      showToast(
+        'success',
+        'Demo Environment Seeded',
+        `Created ${accountCount} double-entry accounts & ${paymentCount} payments. ${csvReady}`,
+      );
+    }
+
+    window.dispatchEvent(new CustomEvent('ledgerguard:demo-seeded', { detail: DemoState }));
+    return DemoState;
+  } catch (error) {
+    if (error && (error.status === 404 || error.status === 403)) {
+      const statusBadge = document.getElementById('seed-status-badge');
+      if (statusBadge) {
+        statusBadge.textContent = 'Disabled in prod';
+        statusBadge.className = 'mono-code px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-[11px] text-amber-300';
+      }
+      showToast(
+        'warn',
+        'Demo Seeder Disabled',
+        'Dev seed endpoint (/api/v1/dev/seed-demo) is unavailable in prod profile.',
+      );
+      return null;
+    }
+    showToast('error', 'Demo Seed Failed', (error && (error.detail || error.message)) || 'Unable to seed demo data');
+    return null;
+  } finally {
+    isSeedingDemo = false;
+    if (button) {
+      button.disabled = false;
+    }
+    if (spinner) {
+      spinner.classList.add('hidden');
+    }
+  }
+}
+
+/**
+ * Renders `#seed-status-badge` and `#seed-accounts-summary` from DemoState.
+ */
+function renderSeedBar() {
+  const statusBadge = document.getElementById('seed-status-badge');
+  const summaryEl = document.getElementById('seed-accounts-summary');
+  if (!statusBadge || !summaryEl) {
+    return;
+  }
+
+  const accountKeys = Object.keys(DemoState.accounts || {});
+  const isPopulated = accountKeys.length > 0 || Boolean(DemoState.sampleRazorpayCsv);
+  if (!isPopulated) {
+    statusBadge.textContent = 'Not seeded yet';
+    statusBadge.className = 'mono-code px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[11px] text-slate-400';
+    summaryEl.textContent = '';
+    summaryEl.classList.add('hidden');
+    return;
+  }
+
+  const paymentCount = (DemoState.seededPaymentRefs || []).length;
+  const csvPart = DemoState.sampleRazorpayCsv ? 'Sample CSV Ready' : 'CSV Pending';
+  statusBadge.textContent = `${accountKeys.length} Demo Accounts • ${paymentCount} Payments • ${csvPart}`;
+  statusBadge.className = 'mono-code px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-[11px] text-emerald-300';
+
+  const orderedCodes = [
+    ...CANONICAL_DEMO_ACCOUNT_ORDER.filter((code) => Object.prototype.hasOwnProperty.call(DemoState.accounts, code)),
+    ...accountKeys.filter((code) => !CANONICAL_DEMO_ACCOUNT_ORDER.includes(code)),
+  ];
+  summaryEl.textContent = orderedCodes.join(', ');
+  summaryEl.title = orderedCodes.map((code) => `${code}: ${DemoState.accounts[code]}`).join('\n');
+  summaryEl.classList.remove('hidden');
+}
+
+/**
+ * Copies cached seeded account codes & UUIDs to the clipboard for quick inspection/API use.
+ */
+async function copyDemoAccountsSummary() {
+  const entries = Object.entries(DemoState.accounts || {});
+  if (entries.length === 0) {
+    return;
+  }
+  const text = entries.map(([code, id]) => `${code}=${id}`).join('\n');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast('info', 'Demo Account UUIDs Copied', `${entries.length} account identifiers copied to clipboard.`);
+    }
+  } catch {
+    showToast('info', 'Seeded Accounts Ready', entries.map(([code]) => code).join(', '));
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
+  loadDemoState();
+  renderSeedBar();
+
   const restored = loadAuthState();
   if (restored) {
     renderPersonaBar();

@@ -68,14 +68,23 @@
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center justify-end gap-2">
             <div id="active-persona-badge" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
               <span class="h-2 w-2 rounded-full bg-slate-600" id="active-persona-dot"></span>
               <span class="mono-code text-slate-300" id="active-persona-text">Unauthenticated</span>
             </div>
-            <div id="seed-bar" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
-              <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500">Demo Sandbox</span>
-              <span class="mono-code text-slate-300">Ready</span>
+
+            <div id="seed-bar" class="flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300">
+              <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500 px-1">Sandbox</span>
+              <button id="btn-seed-demo" type="button" onclick="seedDemoData()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium transition">
+                <svg id="seed-demo-spinner" class="hidden w-3.5 h-3.5 animate-spin text-white" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+                </svg>
+                <span>Seed Demo Ledger &amp; Sample CSV</span>
+              </button>
+              <span id="seed-status-badge" class="mono-code px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[11px] text-slate-400">Not seeded yet</span>
+              <button id="seed-accounts-summary" type="button" onclick="copyDemoAccountsSummary()" title="Click to copy seeded account codes &amp; UUIDs" class="hidden mono-code max-w-md truncate px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300 hover:bg-emerald-900/50 transition"></button>
             </div>
           </div>
 
