@@ -45,14 +45,45 @@
         </div>
 
         <!-- Persona & Demo Seeder Slots -->
-        <div class="flex flex-wrap items-center gap-3">
-          <div id="persona-bar" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
-            <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500">Persona</span>
-            <span class="mono-code text-slate-300">Unauthenticated</span>
+        <div class="flex flex-col items-start lg:items-end gap-2">
+          <div id="persona-bar" class="flex flex-wrap items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl p-1.5 text-xs">
+            <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500 px-2">Persona</span>
+            <button type="button" data-persona="ops.alice" onclick="switchPersona('ops.alice', ['OPS_MAKER'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+              Ops Maker
+            </button>
+            <button type="button" data-persona="lead.bob" onclick="switchPersona('lead.bob', ['OPS_CHECKER'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+              Ops Checker
+            </button>
+            <button type="button" data-persona="audit.carol" onclick="switchPersona('audit.carol', ['AUDITOR'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+              Auditor
+            </button>
+            <button type="button" data-persona="admin.dave" onclick="switchPersona('admin.dave', ['ADMIN'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+              Admin
+            </button>
+            <button type="button" data-persona="svc.ingestion" onclick="switchPersona('svc.ingestion', ['INGESTION'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+              Ingestion
+            </button>
+            <button id="toggle-manual-jwt" type="button" onclick="toggleManualJwt()" class="px-2.5 py-1 rounded-lg border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition" title="Paste custom Bearer JWT">
+              Custom JWT
+            </button>
           </div>
-          <div id="seed-bar" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
-            <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500">Demo Sandbox</span>
-            <span class="mono-code text-slate-300">Ready</span>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <div id="active-persona-badge" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
+              <span class="h-2 w-2 rounded-full bg-slate-600" id="active-persona-dot"></span>
+              <span class="mono-code text-slate-300" id="active-persona-text">Unauthenticated</span>
+            </div>
+            <div id="seed-bar" class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-400">
+              <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500">Demo Sandbox</span>
+              <span class="mono-code text-slate-300">Ready</span>
+            </div>
+          </div>
+
+          <div id="manual-jwt-drawer" class="hidden flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2 w-full max-w-md">
+            <input id="manual-jwt-input" type="password" placeholder="Paste Bearer JWT (eyJ...)" class="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 mono-code placeholder:text-slate-500 focus:outline-none focus:border-sky-500" />
+            <button type="button" onclick="applyManualJwt()" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition">
+              Apply Token
+            </button>
           </div>
         </div>
       </div>
