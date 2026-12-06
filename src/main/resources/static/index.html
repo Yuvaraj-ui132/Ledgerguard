@@ -663,16 +663,51 @@
     <!-- Tab 4: SHA-256 Audit Chain & Outbox DLQ -->
     <section id="tab-audit" class="tab-panel hidden space-y-6">
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div id="audit-chain-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+        <div id="audit-chain-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-3">
             <div>
-              <h2 class="text-base font-semibold text-slate-100">SHA-256 Hash-Chained Audit Trail &amp; Trial Balance</h2>
-              <p class="text-xs text-slate-400">Tamper-evident PostgreSQL append-only log &amp; real-time accounting equation check</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-slate-100">SHA-256 Tamper-Evident Audit Chain &amp; Integrity Verifier</h2>
+                <span id="audit-chain-status-badge" class="mono-code px-2.5 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-400">
+                  Not verified yet
+                </span>
+              </div>
+              <p class="text-xs text-slate-400">Tamper-evident PostgreSQL append-only log (<span class="mono-code text-slate-300">GET /api/v1/audit/events</span> &amp; <span class="mono-code text-slate-300">/verify-integrity</span>)</p>
             </div>
-            <span class="badge badge-pass">CHAIN VERIFIER</span>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btn-verify-audit-chain" type="button" onclick="verifyAuditChain()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition">
+                <span>Verify SHA-256 Chain</span>
+              </button>
+              <button id="btn-refresh-audit-events" type="button" onclick="loadAuditEvents()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
-          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-            Audit chain explorer &amp; trial-balance summary placeholder — hydrated in Audit UI step.
+
+          <div id="audit-verify-banner" class="hidden rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs space-y-1.5"></div>
+
+          <div id="audit-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-1.5">
+            <p id="audit-empty-title" class="text-sm font-medium text-slate-300">No hash-chained audit events loaded yet</p>
+            <p id="audit-empty-detail" class="text-xs text-slate-400">
+              Audit read access requires <span class="text-sky-300 font-medium">Auditor (audit.carol)</span>, <span class="text-sky-300 font-medium">Ops Maker</span>, <span class="text-sky-300 font-medium">Ops Checker</span>, or <span class="text-emerald-300 font-medium">Admin (admin.dave)</span>.
+            </p>
+          </div>
+
+          <div id="audit-events-table-wrapper" class="hidden overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
+            <table id="audit-events-table" class="min-w-full divide-y divide-slate-800 text-xs">
+              <thead class="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Seq #</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Timestamp</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Event Type &amp; Aggregate</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Actor</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Prev Hash</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Entry Hash</th>
+                </tr>
+              </thead>
+              <tbody id="audit-events-table-body" class="divide-y divide-slate-800/80 text-slate-200"></tbody>
+            </table>
           </div>
         </div>
 

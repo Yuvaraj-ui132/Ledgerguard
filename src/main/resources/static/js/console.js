@@ -62,6 +62,13 @@ const ApprovalsState = {
   isDecidingId: null,
 };
 
+const AuditState = {
+  events: [],
+  lastVerification: null,
+  isLoading: false,
+  isVerifying: false,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -157,6 +164,7 @@ async function switchPersona(username, roles, options = {}) {
     await loadReconBatches();
     await loadReconBreaks();
     await loadApprovalsQueue();
+    await loadAuditEvents();
     return true;
   } catch (error) {
     if (!silent) {
@@ -221,7 +229,8 @@ function applyManualJwt() {
     .then(() => loadJournals())
     .then(() => loadReconBatches())
     .then(() => loadReconBreaks())
-    .then(() => loadApprovalsQueue());
+    .then(() => loadApprovalsQueue())
+    .then(() => loadAuditEvents());
 }
 
 function decodeJwtClaims(token) {
@@ -379,6 +388,8 @@ function switchTab(tabId) {
 
   if (tabId === 'tab-approvals' && AuthState.token) {
     loadApprovalsQueue();
+  } else if (tabId === 'tab-audit' && AuthState.token) {
+    loadAuditEvents();
   }
 }
 
@@ -2524,6 +2535,257 @@ async function decideApproval(approvalId, decision) {
   }
 }
 
+/**
+ * Fetches paginated hash-chained audit events from GET /api/v1/audit/events and renders `#audit-events-table-body`.
+ */
+async function loadAuditEvents() {
+  const emptyStateEl = document.getElementById('audit-empty-state');
+  const emptyTitleEl = document.getElementById('audit-empty-title');
+  const emptyDetailEl = document.getElementById('audit-empty-detail');
+  const tableWrapperEl = document.getElementById('audit-events-table-wrapper');
+  const tbodyEl = document.getElementById('audit-events-table-body');
+  const refreshBtn = document.getElementById('btn-refresh-audit-events');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    AuditState.events = [];
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    if (emptyTitleEl) {
+      emptyTitleEl.textContent = 'Authentication required to inspect Audit Chain';
+    }
+    if (emptyDetailEl) {
+      emptyDetailEl.innerHTML = 'Switch persona to <span class="text-sky-300 font-medium">Auditor (audit.carol)</span> or <span class="text-emerald-300 font-medium">Admin (admin.dave)</span>.';
+    }
+    return null;
+  }
+
+  if (AuditState.isLoading) {
+    return null;
+  }
+  AuditState.isLoading = true;
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const pageData = await apiFetch('/api/v1/audit/events?page=0&size=25&sort=sequenceNumber,desc');
+    const events = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    AuditState.events = events;
+
+    if (events.length === 0) {
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      if (emptyTitleEl) {
+        emptyTitleEl.textContent = 'No hash-chained audit events recorded yet';
+      }
+      if (emptyDetailEl) {
+        emptyDetailEl.textContent = 'Seed demo data or post a ledger payment to append SHA-256 hash-chained events.';
+      }
+      return [];
+    }
+
+    tbodyEl.innerHTML = events.map((ev) => {
+      const seq = ev.sequenceNumber ?? '—';
+      const aggregateIdStr = String(ev.aggregateId || '');
+      const shortAggId = aggregateIdStr.length > 10 ? `${aggregateIdStr.slice(0, 8)}…` : aggregateIdStr;
+      const prevHash = String(ev.previousHash || '');
+      const entryHash = String(ev.recordHash || '');
+      const shortPrev = prevHash.length > 14 ? `${prevHash.slice(0, 10)}…${prevHash.slice(-4)}` : prevHash;
+      const shortEntry = entryHash.length > 14 ? `${entryHash.slice(0, 10)}…${entryHash.slice(-4)}` : entryHash;
+
+      return `
+        <tr class="hover:bg-slate-900/70 transition-colors">
+          <td class="px-2.5 py-2 mono-code font-semibold text-sky-300 whitespace-nowrap">#${escapeHtml(seq)}</td>
+          <td class="px-2.5 py-2 mono-code text-[11px] text-slate-400 whitespace-nowrap">${escapeHtml(formatJournalTimestamp(ev.occurredAt))}</td>
+          <td class="px-2.5 py-2 max-w-[200px]">
+            <div class="mono-code text-[11px] font-semibold text-slate-100 truncate" title="${escapeHtml(ev.eventType)}">${escapeHtml(ev.eventType)}</div>
+            <div class="mono-code text-[10px] text-slate-400 truncate" title="${escapeHtml(ev.aggregateType)} ${escapeHtml(aggregateIdStr)}">${escapeHtml(ev.aggregateType)} &bull; ${escapeHtml(shortAggId)}</div>
+          </td>
+          <td class="px-2.5 py-2 whitespace-nowrap">
+            <div class="mono-code text-[11px] text-slate-200">${escapeHtml(ev.actorId || 'system')}</div>
+            <div class="text-[10px] text-slate-500">${escapeHtml(ev.actorRole || '')}</div>
+          </td>
+          <td class="px-2.5 py-2 whitespace-nowrap">
+            <div class="inline-flex items-center gap-1">
+              <span class="mono-code text-[11px] text-slate-400" title="${escapeHtml(prevHash)}">${escapeHtml(shortPrev || 'GENESIS')}</span>
+              ${prevHash ? `<button type="button" onclick="copyAuditHash('${escapeHtml(prevHash)}', 'Previous SHA-256 Hash')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full 64-char SHA-256 hash">Copy</button>` : ''}
+            </div>
+          </td>
+          <td class="px-2.5 py-2 whitespace-nowrap">
+            <div class="inline-flex items-center gap-1">
+              <span class="mono-code text-[11px] text-emerald-300" title="${escapeHtml(entryHash)}">${escapeHtml(shortEntry || '—')}</span>
+              ${entryHash ? `<button type="button" onclick="copyAuditHash('${escapeHtml(entryHash)}', 'Record SHA-256 Hash')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full 64-char SHA-256 hash">Copy</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tableWrapperEl.classList.remove('hidden');
+    emptyStateEl.classList.add('hidden');
+    return events;
+  } catch (error) {
+    if (error && error.status === 403) {
+      AuditState.events = [];
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      if (emptyTitleEl) {
+        emptyTitleEl.textContent = '403 Forbidden — Audit Read Permission Required';
+      }
+      if (emptyDetailEl) {
+        emptyDetailEl.innerHTML = 'Current persona lacks audit access. Switch to <span class="text-sky-300 font-medium">Auditor (audit.carol)</span> or <span class="text-emerald-300 font-medium">Admin (admin.dave)</span> above.';
+      }
+      showToast(
+        'error',
+        '403 Forbidden — Auditor Role Required',
+        'Switch persona to Auditor (audit.carol) or Admin (admin.dave) to view audit chain events.',
+      );
+      return null;
+    }
+    showToast(
+      'error',
+      'Failed to Load Audit Chain',
+      (error && (error.detail || error.message)) || 'Unable to query /api/v1/audit/events',
+    );
+    return null;
+  } finally {
+    AuditState.isLoading = false;
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Calls GET /api/v1/audit/verify-integrity and updates `#audit-chain-status-badge` & `#audit-verify-banner`.
+ */
+async function verifyAuditChain() {
+  if (AuditState.isVerifying) {
+    return null;
+  }
+
+  const badgeEl = document.getElementById('audit-chain-status-badge');
+  const bannerEl = document.getElementById('audit-verify-banner');
+  const verifyBtn = document.getElementById('btn-verify-audit-chain');
+  if (!badgeEl || !bannerEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Auditor (audit.carol) or Admin before verifying chain.');
+    return null;
+  }
+
+  AuditState.isVerifying = true;
+  if (verifyBtn) {
+    verifyBtn.disabled = true;
+  }
+
+  try {
+    if ((AuditState.events || []).length === 0) {
+      await loadAuditEvents();
+    }
+
+    const report = await apiFetch('/api/v1/audit/verify-integrity');
+    AuditState.lastVerification = report;
+
+    const headEvent = (AuditState.events || [])[0] || null;
+    const headHash = headEvent && headEvent.recordHash ? headEvent.recordHash : 'GENESIS_EMPTY';
+    const verifiedCount = Number(report.verifiedCount || 0);
+
+    if (report.valid) {
+      badgeEl.textContent = `CHAIN INTACT (${verifiedCount} entries verified)`;
+      badgeEl.className = 'mono-code px-2.5 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-950/60 text-[11px] font-semibold text-emerald-300';
+
+      bannerEl.className = 'rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs space-y-1.5';
+      bannerEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold text-emerald-300">Cryptographic SHA-256 Hash Chain Verified (${escapeHtml(report.status || 'CHAIN_INTACT')})</span>
+          <span class="mono-code text-[11px] text-emerald-200">${escapeHtml(verifiedCount)} Entries Walked</span>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span class="text-slate-400">Latest Head Hash:</span>
+          <span class="mono-code text-slate-200 truncate max-w-md" title="${escapeHtml(headHash)}">${escapeHtml(headHash)}</span>
+        </div>
+      `;
+      bannerEl.classList.remove('hidden');
+
+      showToast(
+        'success',
+        'SHA-256 Hash Chain Verified',
+        `${verifiedCount} append-only audit entries verified with zero tampering (${report.status || 'CHAIN_INTACT'}).`,
+      );
+    } else {
+      badgeEl.textContent = 'CHAIN BROKEN';
+      badgeEl.className = 'mono-code px-2.5 py-0.5 rounded-full border border-rose-500/50 bg-rose-950/70 text-[11px] font-semibold text-rose-300';
+
+      bannerEl.className = 'rounded-lg border border-rose-500/50 bg-rose-950/40 p-3 text-xs space-y-1.5';
+      bannerEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold text-rose-300">Audit Chain Integrity Compromised (${escapeHtml(report.status || 'CHAIN_COMPROMISED')})</span>
+          <span class="mono-code text-[11px] text-rose-200">First Corrupted Seq: #${escapeHtml(report.firstCorruptedSequence ?? '?')}</span>
+        </div>
+        <div class="text-[11px] text-rose-200">
+          Verified ${escapeHtml(verifiedCount)} prior entries before detecting hash mismatch.
+        </div>
+      `;
+      bannerEl.classList.remove('hidden');
+
+      showToast(
+        'error',
+        'Audit Chain Integrity Alert',
+        `Chain mismatch detected at sequence #${report.firstCorruptedSequence ?? 'unknown'}!`,
+      );
+    }
+    return report;
+  } catch (error) {
+    if (error && error.status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Auditor Role Required',
+        'Switch persona to Auditor (audit.carol) or Admin (admin.dave) to verify the SHA-256 chain.',
+      );
+    } else {
+      showToast(
+        'error',
+        'Audit Verification Failed',
+        (error && (error.detail || error.message)) || 'Unable to call /api/v1/audit/verify-integrity',
+      );
+    }
+    return null;
+  } finally {
+    AuditState.isVerifying = false;
+    if (verifyBtn) {
+      verifyBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Copies a full 64-character SHA-256 audit hash to clipboard.
+ */
+async function copyAuditHash(hash, label) {
+  if (!hash) {
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(hash);
+      showToast('info', `${label || 'SHA-256 Hash'} Copied`, hash);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  showToast('info', label || 'SHA-256 Hash', hash);
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
@@ -2546,6 +2808,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadReconBatches();
     await loadReconBreaks();
     await loadApprovalsQueue();
+    await loadAuditEvents();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });
