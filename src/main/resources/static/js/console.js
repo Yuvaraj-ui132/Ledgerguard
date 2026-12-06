@@ -50,6 +50,13 @@ const ReconState = {
   isUploading: false,
 };
 
+const TriageState = {
+  currentBreak: null,
+  latestTriage: null,
+  isTriaging: false,
+  isSubmittingApproval: false,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -1879,6 +1886,313 @@ function selectBreakForTriage(breakId) {
   window.dispatchEvent(new CustomEvent('ledgerguard:break-selected', {
     detail: { breakId, breakItem: matched || null },
   }));
+}
+
+function renderTriageBreakHeader(breakItem, breakId) {
+  const emptyEl = document.getElementById('triage-empty-state');
+  const activePanelEl = document.getElementById('triage-active-panel');
+  const breakIdEl = document.getElementById('triage-break-id');
+  const refEl = document.getElementById('triage-external-ref');
+  const reasonEl = document.getElementById('triage-break-reason');
+  const varianceEl = document.getElementById('triage-variance-paise');
+  if (!emptyEl || !activePanelEl || !breakIdEl || !refEl || !reasonEl || !varianceEl) {
+    return;
+  }
+
+  emptyEl.classList.add('hidden');
+  activePanelEl.classList.remove('hidden');
+
+  const idStr = String((breakItem && breakItem.id) || breakId || '');
+  breakIdEl.textContent = idStr.length > 14 ? `${idStr.slice(0, 8)}…${idStr.slice(-4)}` : idStr;
+  breakIdEl.title = idStr;
+  refEl.textContent = (breakItem && breakItem.externalReference) || '—';
+  reasonEl.textContent = (breakItem && breakItem.breakReason) || '—';
+  varianceEl.textContent = breakItem
+    ? `${formatPaise(breakItem.variancePaise)} (${Number(breakItem.variancePaise || 0).toLocaleString('en-IN')} p)`
+    : '—';
+}
+
+function renderTriageProposal(proposal) {
+  const actionEl = document.getElementById('triage-proposed-action');
+  const confidenceEl = document.getElementById('triage-confidence-badge');
+  const guardrailEl = document.getElementById('triage-guardrail-badge');
+  const postingEl = document.getElementById('triage-proposed-posting');
+  const reasoningEl = document.getElementById('triage-reasoning');
+  const violationsBox = document.getElementById('triage-violations-box');
+  const violationsList = document.getElementById('triage-violations-list');
+  const modelMetaEl = document.getElementById('triage-model-meta');
+  const precedentsListEl = document.getElementById('triage-precedents-list');
+  const safetyNoteEl = document.getElementById('triage-safety-note');
+  const submitBtn = document.getElementById('btn-submit-triage-approval');
+
+  if (!actionEl || !confidenceEl || !guardrailEl || !postingEl || !reasoningEl || !violationsBox || !violationsList || !modelMetaEl || !precedentsListEl || !safetyNoteEl || !submitBtn) {
+    return;
+  }
+
+  const proposedAction = String(proposal.proposedAction || 'ESCALATE_MANUAL_INVESTIGATION').toUpperCase();
+  const guardrailStatus = String(proposal.guardrailStatus || 'BLOCKED_BY_GUARDRAIL').toUpperCase();
+  const confidencePct = Math.round(Number(proposal.confidenceScore || 0) * 100);
+
+  actionEl.textContent = proposedAction;
+  actionEl.className = proposedAction === 'ESCALATE_MANUAL_INVESTIGATION'
+    ? 'mono-code inline-flex items-center px-2.5 py-1 rounded-md border border-amber-500/40 bg-amber-500/15 text-[11px] font-semibold text-amber-300'
+    : 'mono-code inline-flex items-center px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-500/15 text-[11px] font-semibold text-sky-300';
+
+  confidenceEl.textContent = `Confidence: ${confidencePct}%`;
+
+  if (guardrailStatus === 'PASSED') {
+    guardrailEl.textContent = 'PASSED';
+    guardrailEl.className = 'badge badge-pass';
+  } else if (guardrailStatus === 'REQUIRES_SENIOR_APPROVAL') {
+    guardrailEl.textContent = 'REQUIRES_SENIOR_APPROVAL';
+    guardrailEl.className = 'badge badge-warning';
+  } else {
+    guardrailEl.textContent = 'BLOCKED_BY_GUARDRAIL';
+    guardrailEl.className = 'badge badge-blocked';
+  }
+
+  if (proposal.debitAccountId && proposal.creditAccountId) {
+    const debitLabel = resolveAccountLabel(proposal.debitAccountId);
+    const creditLabel = resolveAccountLabel(proposal.creditAccountId);
+    postingEl.innerHTML = `Proposed Adjustment: <span class="text-sky-300">DR ${escapeHtml(debitLabel)}</span> &rarr; <span class="text-emerald-300">CR ${escapeHtml(creditLabel)}</span> &bull; <span class="text-slate-100 font-semibold">${escapeHtml(formatPaise(proposal.adjustmentAmountPaise))}</span>`;
+  } else {
+    postingEl.textContent = 'No automated journal leg proposed — manual investigation required.';
+  }
+
+  reasoningEl.textContent = proposal.rationale || 'No rationale provided.';
+
+  const notesRaw = String(proposal.guardrailNotes || '').trim();
+  const noteItems = notesRaw
+    ? notesRaw.split(/[;\n]+/).map((s) => s.trim()).filter(Boolean)
+    : [];
+  const hasAlertDiagnostics = guardrailStatus !== 'PASSED' && noteItems.length > 0;
+  if (hasAlertDiagnostics) {
+    violationsBox.className = guardrailStatus === 'BLOCKED_BY_GUARDRAIL'
+      ? 'rounded-lg border border-rose-500/40 bg-rose-950/40 p-3 space-y-1'
+      : 'rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 space-y-1';
+    violationsList.className = guardrailStatus === 'BLOCKED_BY_GUARDRAIL'
+      ? 'list-disc list-inside text-[11px] text-rose-200 space-y-0.5'
+      : 'list-disc list-inside text-[11px] text-amber-200 space-y-0.5';
+    violationsList.innerHTML = noteItems.map((note) => `<li>${escapeHtml(note)}</li>`).join('');
+    violationsBox.classList.remove('hidden');
+  } else {
+    violationsList.innerHTML = '';
+    violationsBox.classList.add('hidden');
+  }
+
+  modelMetaEl.innerHTML = `
+    <span>Model: ${escapeHtml(proposal.modelId || 'deterministic')} (${escapeHtml(proposal.promptVersion || 'v1')}, ${escapeHtml(proposal.latencyMs ?? 0)}ms)</span>
+    <span title="${escapeHtml(proposal.id)}">Proposal ID: ${escapeHtml(String(proposal.id || '').slice(0, 12))}…</span>
+  `;
+
+  const precedents = proposal.evidenceJson && Array.isArray(proposal.evidenceJson.historicalPrecedents)
+    ? proposal.evidenceJson.historicalPrecedents
+    : [];
+
+  if (precedents.length === 0) {
+    precedentsListEl.innerHTML = `
+      <div class="rounded-md border border-dashed border-slate-800 bg-slate-900/50 p-3 text-[11px] text-slate-400">
+        No historical precedents yet (cold-start RAG). Approved adjustments automatically index into <span class="mono-code text-slate-300">resolved_break_memories</span> via <span class="mono-code text-slate-300">pgvector</span>.
+      </div>
+    `;
+  } else {
+    precedentsListEl.innerHTML = precedents.map((p) => {
+      const simPct = Math.round(Number(p.similarity || 0) * 100);
+      const debitCode = p.debitAccountId ? resolveAccountLabel(p.debitAccountId) : '—';
+      const creditCode = p.creditAccountId ? resolveAccountLabel(p.creditAccountId) : '—';
+      return `
+        <div class="rounded-md border border-slate-800 bg-slate-900/80 p-2.5 space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="mono-code text-[10px] font-semibold text-sky-300">${escapeHtml(p.approvedAction || 'APPROVED_ADJUSTMENT')}</span>
+            <span class="mono-code px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[10px] text-emerald-300">${escapeHtml(simPct)}% cosine</span>
+          </div>
+          <div class="mono-code text-[10px] text-slate-400">DR ${escapeHtml(debitCode)} / CR ${escapeHtml(creditCode)}</div>
+          <p class="text-[11px] text-slate-300 leading-snug">${escapeHtml(p.rationale || '')}</p>
+        </div>
+      `;
+    }).join('');
+  }
+
+  const isBlocked = guardrailStatus === 'BLOCKED_BY_GUARDRAIL' || proposedAction === 'ESCALATE_MANUAL_INVESTIGATION';
+  const currentStatus = TriageState.currentBreak && String(TriageState.currentBreak.status || '').toUpperCase();
+  const isAlreadyTerminalOrQueued = currentStatus === 'PENDING_APPROVAL' || currentStatus === 'RESOLVED' || currentStatus === 'DISMISSED';
+
+  if (isBlocked) {
+    submitBtn.disabled = true;
+    safetyNoteEl.textContent = 'Blocked by deterministic policy guardrail or escalation rule — blocked AI proposals cannot be submitted into the Four-Eyes ledger adjustment queue.';
+    safetyNoteEl.classList.remove('hidden');
+  } else if (isAlreadyTerminalOrQueued) {
+    submitBtn.disabled = true;
+    safetyNoteEl.textContent = `Break status is already ${currentStatus} and cannot be re-submitted for approval.`;
+    safetyNoteEl.classList.remove('hidden');
+  } else {
+    submitBtn.disabled = false;
+    safetyNoteEl.textContent = '';
+    safetyNoteEl.classList.add('hidden');
+  }
+}
+
+window.addEventListener('ledgerguard:break-selected', async (event) => {
+  const detail = (event && event.detail) || {};
+  const breakId = detail.breakId || ReconState.selectedBreakId;
+  const breakItem = detail.breakItem || (ReconState.breaks || []).find((b) => String(b.id) === String(breakId)) || null;
+  if (!breakId) {
+    return;
+  }
+  TriageState.currentBreak = breakItem;
+  TriageState.latestTriage = null;
+  renderTriageBreakHeader(breakItem, breakId);
+  await runAiTriageForSelectedBreak();
+});
+
+/**
+ * Executes POST /api/v1/triage/breaks/{breakId} and renders AI proposal, guardrails, and pgvector RAG precedents.
+ */
+async function runAiTriageForSelectedBreak() {
+  if (TriageState.isTriaging) {
+    return null;
+  }
+
+  const breakId = (TriageState.currentBreak && TriageState.currentBreak.id) || ReconState.selectedBreakId;
+  if (!breakId) {
+    showToast('warn', 'No Break Selected', 'Click AI Triage on a break row first.');
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Ops Maker (ops.alice) or Admin before running AI triage.');
+    return null;
+  }
+
+  const runBtn = document.getElementById('btn-run-triage');
+  const submitBtn = document.getElementById('btn-submit-triage-approval');
+  const reasoningEl = document.getElementById('triage-reasoning');
+
+  TriageState.isTriaging = true;
+  if (runBtn) {
+    runBtn.disabled = true;
+  }
+  if (submitBtn) {
+    submitBtn.disabled = true;
+  }
+  if (reasoningEl) {
+    reasoningEl.textContent = 'Running PII-redacted evidence lookup, pgvector RAG cosine retrieval, and deterministic policy guardrails…';
+  }
+
+  try {
+    const proposal = await apiFetch(`/api/v1/triage/breaks/${encodeURIComponent(breakId)}`, {
+      method: 'POST',
+    });
+
+    TriageState.latestTriage = proposal;
+    await loadReconBreaks();
+    const updatedBreak = (ReconState.breaks || []).find((b) => String(b.id) === String(breakId)) || TriageState.currentBreak;
+    TriageState.currentBreak = updatedBreak;
+    renderTriageBreakHeader(updatedBreak, breakId);
+    renderTriageProposal(proposal);
+
+    const status = String(proposal.guardrailStatus || '').toUpperCase();
+    if (status === 'BLOCKED_BY_GUARDRAIL') {
+      showToast('warn', 'AI Proposal Blocked by Guardrail', proposal.guardrailNotes || 'Safety guardrail blocked adjustment submission.');
+    } else {
+      showToast('success', 'AI Triage Complete', `${proposal.proposedAction} (${status})`);
+    }
+    return proposal;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Ops Maker Role Required',
+        'AI break triage requires OPS_MAKER (ops.alice) or ADMIN role. Switch persona above and retry.',
+      );
+    } else {
+      showToast('error', 'AI Triage Failed', (error && (error.detail || error.message)) || 'Unable to run break triage');
+    }
+    if (reasoningEl) {
+      reasoningEl.textContent = (error && (error.detail || error.message)) || 'AI triage failed.';
+    }
+    return null;
+  } finally {
+    TriageState.isTriaging = false;
+    if (runBtn) {
+      runBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Submits the current guardrailed AI proposal to POST /api/v1/approvals for Four-Eyes Checker review.
+ */
+async function submitTriageToApprovalQueue() {
+  if (TriageState.isSubmittingApproval || !TriageState.latestTriage) {
+    return null;
+  }
+
+  const proposal = TriageState.latestTriage;
+  const notesInput = document.getElementById('triage-maker-notes');
+  const submitBtn = document.getElementById('btn-submit-triage-approval');
+  const makerComment = notesInput ? notesInput.value.trim() : '';
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Ops Maker (ops.alice) or Admin before submitting.');
+    return null;
+  }
+
+  TriageState.isSubmittingApproval = true;
+  if (submitBtn) {
+    submitBtn.disabled = true;
+  }
+
+  try {
+    const approval = await apiFetch('/api/v1/approvals', {
+      method: 'POST',
+      body: JSON.stringify({
+        proposalId: proposal.id,
+        makerUserId: AuthState.username || '',
+        makerComment,
+      }),
+    });
+
+    showToast(
+      'success',
+      'Submitted to Four-Eyes Checker Queue',
+      `Approval ${String(approval.id || '').slice(0, 12)}… queued by ${approval.makerUserId || AuthState.username}. Switch to Ops Checker (lead.bob) to decide.`,
+    );
+
+    await loadReconBreaks();
+    const updatedBreak = (ReconState.breaks || []).find((b) => String(b.id) === String(proposal.breakId));
+    if (updatedBreak) {
+      TriageState.currentBreak = updatedBreak;
+      renderTriageBreakHeader(updatedBreak, proposal.breakId);
+      renderTriageProposal(proposal);
+    }
+
+    window.dispatchEvent(new CustomEvent('ledgerguard:approval-created', { detail: approval }));
+    return approval;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Ops Maker Role Required',
+        'Submitting proposals for Checker review requires OPS_MAKER (ops.alice) or ADMIN role.',
+      );
+      if (submitBtn) {
+        submitBtn.disabled = false;
+      }
+    } else if (status === 409 || status === 422) {
+      showToast('error', `Submission Blocked (${status})`, (error && (error.detail || error.message)) || 'Proposal cannot be queued.');
+    } else {
+      showToast('error', 'Approval Submission Failed', (error && (error.detail || error.message)) || 'Unable to submit proposal');
+      if (submitBtn) {
+        submitBtn.disabled = false;
+      }
+    }
+    return null;
+  } finally {
+    TriageState.isSubmittingApproval = false;
+  }
 }
 
 document.addEventListener('DOMContentLoaded', async () => {

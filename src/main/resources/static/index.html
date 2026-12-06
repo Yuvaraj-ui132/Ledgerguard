@@ -488,16 +488,113 @@
         </div>
       </div>
 
-      <div id="ai-triage-drawer" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+      <div id="ai-triage-drawer" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
-            <h2 class="text-base font-semibold text-slate-100">AI Triage Proposal &amp; pgvector Precedents Drawer</h2>
-            <p class="text-xs text-slate-400">PII-redacted inspection, historical cosine precedents, and 5 deterministic policy guardrails</p>
+            <h2 class="text-base font-semibold text-slate-100">Guardrailed AI Triage &amp; pgvector RAG Precedents</h2>
+            <p class="text-xs text-slate-400">PII-redacted inspection, historical cosine precedents, and 5 deterministic policy guardrails (<span class="mono-code text-slate-300">POST /api/v1/triage/breaks/{breakId}</span>)</p>
           </div>
           <span class="badge badge-warning">READ-ONLY COPILOT</span>
         </div>
-        <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-          AI triage evidence &amp; policy guardrail inspector placeholder — hydrated in AI Triage UI step.
+
+        <div id="triage-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-1.5">
+          <p class="text-sm font-medium text-slate-300">No reconciliation break selected for AI triage</p>
+          <p class="text-xs text-slate-400">
+            Click <span class="text-sky-300 font-medium">AI Triage</span> on any break row in the Reconciliation Breaks Workbench above to inspect PII-redacted evidence, pgvector RAG precedents, and deterministic guardrails.
+          </p>
+        </div>
+
+        <div id="triage-active-panel" class="hidden space-y-4">
+          <!-- Selected Break Context Header -->
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/80 p-3 text-xs">
+            <div class="flex flex-wrap items-center gap-3">
+              <div>
+                <span class="text-slate-400">Break UUID:</span>
+                <span id="triage-break-id" class="mono-code text-slate-200">—</span>
+              </div>
+              <div>
+                <span class="text-slate-400">Reference:</span>
+                <span id="triage-external-ref" class="mono-code text-sky-300 font-medium">—</span>
+              </div>
+              <div>
+                <span class="text-slate-400">Reason:</span>
+                <span id="triage-break-reason" class="mono-code text-slate-200">—</span>
+              </div>
+              <div>
+                <span class="text-slate-400">Variance:</span>
+                <span id="triage-variance-paise" class="mono-code font-semibold text-amber-300">—</span>
+              </div>
+            </div>
+
+            <button id="btn-run-triage" type="button" onclick="runAiTriageForSelectedBreak()" class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white whitespace-nowrap transition">
+              <span>Re-run AI Analysis</span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- AI Diagnosis & Guardrail Verdict Card -->
+            <div class="lg:col-span-7 rounded-lg border border-slate-800 bg-slate-950/70 p-4 space-y-3 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span id="triage-proposed-action" class="mono-code inline-flex items-center px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-500/15 text-[11px] font-semibold text-sky-300">—</span>
+                  <span id="triage-confidence-badge" class="mono-code inline-flex items-center px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900 text-[11px] text-slate-300">Confidence: —</span>
+                </div>
+                <span id="triage-guardrail-badge" class="badge badge-pending-checker">PENDING</span>
+              </div>
+
+              <div id="triage-proposed-posting" class="rounded-md border border-slate-800 bg-slate-900/70 px-3 py-2 mono-code text-[11px] text-slate-300">
+                Proposed ledger legs pending analysis…
+              </div>
+
+              <div>
+                <h3 class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">PII-Redacted Root-Cause Reasoning</h3>
+                <p id="triage-reasoning" class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">—</p>
+              </div>
+
+              <div id="triage-violations-box" class="hidden rounded-lg border border-rose-500/40 bg-rose-950/40 p-3 space-y-1">
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-rose-300">Policy Guardrail Diagnostics</div>
+                <ul id="triage-violations-list" class="list-disc list-inside text-[11px] text-rose-200 space-y-0.5"></ul>
+              </div>
+
+              <div id="triage-model-meta" class="pt-1 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 mono-code">
+                <span>Model: —</span>
+                <span>Proposal ID: —</span>
+              </div>
+            </div>
+
+            <!-- Retrieved pgvector RAG Precedents & Maker Submission -->
+            <div class="lg:col-span-5 flex flex-col justify-between gap-4">
+              <div class="rounded-lg border border-slate-800 bg-slate-950/70 p-4 space-y-2.5 text-xs">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Retrieved pgvector RAG Precedents</h3>
+                  <span class="mono-code text-[10px] text-slate-400">HNSW Cosine &ge; 0.55</span>
+                </div>
+                <div id="triage-precedents-list" class="space-y-2 text-[11px] text-slate-400">
+                  No historical precedents yet (cold-start RAG).
+                </div>
+              </div>
+
+              <div id="triage-submit-box" class="rounded-lg border border-slate-800 bg-slate-950/90 p-4 space-y-3 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-[11px] font-semibold uppercase tracking-wider text-slate-300">Submit to Four-Eyes Maker-Checker Queue</h3>
+                  <span class="mono-code text-[10px] text-slate-400">POST /api/v1/approvals</span>
+                </div>
+
+                <div>
+                  <label for="triage-maker-notes" class="block text-[11px] font-medium text-slate-300 mb-1">
+                    Maker Rationale / Audit Comment
+                  </label>
+                  <input id="triage-maker-notes" type="text" value="Reviewed AI proposal & evidence; submitting for Checker sign-off" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500" placeholder="Maker rationale for Checker review" />
+                </div>
+
+                <p id="triage-safety-note" class="hidden rounded-md border border-rose-500/40 bg-rose-950/40 px-2.5 py-2 text-[11px] text-rose-200"></p>
+
+                <button id="btn-submit-triage-approval" type="button" onclick="submitTriageToApprovalQueue()" class="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
+                  <span>Submit Proposal to Checker Queue</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
