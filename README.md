@@ -157,8 +157,8 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 | `GET` | `/api/v1/journals` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated listing of recent double-entry journals and debit/credit legs |
 | `POST` | `/api/v1/reconciliation/batches/upload` | `OPS_MAKER`, `ADMIN` | Upload CSV settlement batch and execute 3-pass matching engine |
 | `POST` | `/api/v1/reconciliation/batches` | `OPS_MAKER`, `ADMIN` | Ingest JSON settlement batch and execute 3-pass matching engine |
-| `GET` | `/api/v1/reconciliation/batches`, `GET .../batches/{batchId}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | List recent settlement batches or inspect match counts, items, and breaks |
-| `GET` | `/api/v1/reconciliation/breaks?status=OPEN` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated reconciliation breaks query (optionally filtered by `BreakStatus`) |
+| `GET` | `/api/v1/reconciliation/batches`, `GET .../batches/{batchId}` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated settlement batch history or single-batch summary |
+| `GET` | `/api/v1/reconciliation/breaks?batchId=...&status=OPEN` | `OPS_MAKER`, `OPS_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated reconciliation breaks filtered by batch and `BreakStatus` |
 | `POST` | `/api/v1/triage/breaks/{breakId}` | `OPS_MAKER`, `ADMIN` | Run guardrailed AI break triage (`OPEN` → `AI_TRIAGED`) |
 | `POST` | `/api/v1/approvals` | `OPS_MAKER`, `ADMIN` | Submit validated proposal for Checker review (`PENDING_APPROVAL`) |
 | `POST` | `/api/v1/approvals/{approvalId}/decision` | `OPS_CHECKER`, `ADMIN` | Checker `APPROVE` (posts `ADJUSTMENT` + resolves break) or `REJECT` |
@@ -173,16 +173,31 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 
 ## Interactive Ops & Audit Command Center UI
 
-LedgerGuard includes an embedded, zero-build dark-mode web console served directly by Spring Boot at **`http://localhost:8080/`** ([`index.html`](src/main/resources/static/index.html), [`console.js`](src/main/resources/static/js/console.js), [`console.css`](src/main/resources/static/css/console.css)).
+LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served directly by Spring Boot at **`http://localhost:8080/`** ([`index.html`](src/main/resources/static/index.html), [`console.js`](src/main/resources/static/js/console.js), [`console.css`](src/main/resources/static/css/console.css)).
 
-### 30-Second Local Walkthrough (`!prod` Sandbox)
-1. **1-Click Operator Persona Switcher:** Auto-authenticates locally as `ops.alice` (`OPS_MAKER`) via `POST /api/v1/dev/token`, with instant toolbar switching across **`Ops Maker`**, **`Ops Checker`**, **`Auditor`**, **`Admin`**, and **`Ingestion`** (plus a **Custom JWT** drawer for `prod` deployments where `/api/v1/dev/**` is disabled).
-2. **1-Click Demo Sandbox Seeder:** Click **`Seed Demo Ledger & Sample CSV`** (`POST /api/v1/dev/seed-demo`) to idempotently create the 4 canonical double-entry accounts (`DEMO_SETTLEMENT_CLEARING`, `DEMO_MERCHANT_PAYABLE`, `DEMO_GATEWAY_FEE_EXPENSE`, `DEMO_GST_INPUT_CREDIT`), 3 sample Razorpay payments, and a cached sample settlement CSV (`sessionStorage` + click-to-copy UUIDs).
-3. **Live Chart of Accounts & Trial Balance Verification:** Queries `GET /api/v1/accounts`, displays integer paise + formatted INR (`₹`) balances with category badges, and verifies `Debits == Credits` (`BALANCED`) in real time.
-4. **Idempotent Payment Ingestion & Replay Sandbox:** Switch to **`Ingestion`** (`svc.ingestion`) or **`Admin`** (`admin.dave`) and submit `POST /api/v1/payments` with generated `Idempotency-Key` headers. Click **`Replay Same Idempotency Key`** to verify duplicate suppression (`IDEMPOTENT REPLAY` with the same `journalEntryId` and unchanged balances, or `409 Conflict` on payload mutation).
-5. **Immutable Double-Entry Journals & Contra-Entry Reversal:** Queries `GET /api/v1/journals`, inspects formatted `DR`/`CR` posting legs, and triggers **`Reverse`** (`POST /api/v1/journals/{id}/reverse` as `Admin` / `Ingestion`) via the reversal modal to append a new mirrored `REVERSAL` contra-entry without mutating posted history.
+### End-to-End 4-Tab Walkthrough (`!prod` Sandbox)
 
-> **UI Build Progress:** Track 4A/4B (`Commits #1–#31` — Dev Sandbox APIs, Read Query Endpoints, JWT Persona Bar, Demo Seeder, Accounts + Trial Balance Table, Payment Ingestion Sandbox, and Recent Journals + Reversal Modal) is live. Tabs 2–4 (**3-Pass Reconciliation CSV Upload & AI Triage**, **Four-Eyes Approval Queue**, and **SHA-256 Audit Chain & Outbox DLQ**) have all backend APIs tested and ready and are scheduled for the next UI track.
+1. **Tab 1 — Double-Entry Ledger & Ingestion:**
+   - **1-Click Operator Persona Switcher:** Auto-authenticates locally as `ops.alice` (`OPS_MAKER`) via `POST /api/v1/dev/token`, with instant toolbar switching across **`Ops Maker`**, **`Ops Checker`**, **`Auditor`**, **`Admin`**, and **`Ingestion`** (plus a **Custom JWT** drawer for `prod` deployments where `/api/v1/dev/**` is disabled).
+   - **1-Click Demo Sandbox Seeder:** Click **`Seed Demo Ledger & Sample CSV`** (`POST /api/v1/dev/seed-demo`) to idempotently create 4 canonical double-entry accounts (`DEMO_SETTLEMENT_CLEARING`, `DEMO_MERCHANT_PAYABLE`, `DEMO_GATEWAY_FEE_EXPENSE`, `DEMO_GST_INPUT_CREDIT`), 3 sample Razorpay payments, and cached settlement CSV (`sessionStorage` + click-to-copy UUIDs).
+   - **Live Chart of Accounts & Trial Balance:** Queries `GET /api/v1/accounts`, renders integer paise + INR (`₹`) balances with category badges, and verifies `Debits == Credits` (`BALANCED`) live.
+   - **Idempotent Payment Ingestion & Replay Sandbox:** As **`Ingestion`** (`svc.ingestion`) or **`Admin`** (`admin.dave`), submit `POST /api/v1/payments` with generated `Idempotency-Key` headers and click **`Replay Same Idempotency Key`** to verify duplicate suppression (`IDEMPOTENT REPLAY`, unchanged balances, or `409 Conflict` on payload mutation).
+   - **Immutable Double-Entry Journals & Contra-Entry Reversal:** Queries `GET /api/v1/journals`, inspects `DR`/`CR` posting legs, and triggers **`Reverse`** (`POST /api/v1/journals/{id}/reverse` as `Admin` / `Ingestion`) via the reversal modal to append a mirrored `REVERSAL` contra-entry.
+
+2. **Tab 2 — 3-Pass Reconciliation & Guardrailed AI Triage:**
+   - **Settlement CSV Upload & Batch History:** Click **`Load Sample Razorpay CSV`** (or select a local `.csv`) and run `POST /api/v1/reconciliation/batches/upload`, then inspect batch summaries and filter breaks via `GET /api/v1/reconciliation/batches`.
+   - **Reconciliation Breaks Workbench:** Filter `OPEN`, `AI_TRIAGED`, `PENDING_APPROVAL`, `RESOLVED`, and `DISMISSED` breaks (`GET /api/v1/reconciliation/breaks`) by batch or status and inspect `variancePaise` vs settled amounts.
+   - **Guardrailed AI Triage & `pgvector` RAG Drawer:** Click **`AI Triage`** on any break to invoke `POST /api/v1/triage/breaks/{breakId}`, inspect PII-redacted reasoning, `pgvector` HNSW cosine RAG precedents, and deterministic policy verdicts (`PASSED`, `REQUIRES_SENIOR_APPROVAL`, or `BLOCKED_BY_GUARDRAIL` which disables submission), then submit valid proposals to `POST /api/v1/approvals`.
+
+3. **Tab 3 — Four-Eyes Maker-Checker Approval Queue:**
+   - Lists maker submissions (`GET /api/v1/approvals`) with status filtering and live segregation-of-duties indicators (**`SELF-APPROVAL BLOCKED`** badges when `makerUserId === currentUser`, blocking self-approval via `422`/`403`).
+   - Switch to **`Ops Checker`** (`lead.bob`) and click **`Approve & Post`** or **`Reject`** (`POST /api/v1/approvals/{approvalId}/decision`) to atomically post the `ADJUSTMENT` journal, transition the break to `RESOLVED`, and index the precedent into `resolved_break_memories`.
+
+4. **Tab 4 — SHA-256 Audit Chain & Outbox DLQ Replay:**
+   - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
+   - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
+
+> **Roadmap Progress (Day 6 Complete — `Commits #1–#39`):** Full-stack backend modules, Flyway `V1`–`V9` invariants, AI red-team benchmark, dev sandbox APIs, and the 4-tab Ops & Audit Command Center UI are complete and verified. Next: Day 7 containerization, Compose stack hardening, and CI workflows.
 
 ---
 
