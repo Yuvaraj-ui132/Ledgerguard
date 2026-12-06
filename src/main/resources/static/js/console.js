@@ -69,6 +69,12 @@ const AuditState = {
   isVerifying: false,
 };
 
+const OutboxState = {
+  events: [],
+  isLoading: false,
+  replayingId: null,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -165,6 +171,7 @@ async function switchPersona(username, roles, options = {}) {
     await loadReconBreaks();
     await loadApprovalsQueue();
     await loadAuditEvents();
+    await loadOutboxDlq();
     return true;
   } catch (error) {
     if (!silent) {
@@ -230,7 +237,8 @@ function applyManualJwt() {
     .then(() => loadReconBatches())
     .then(() => loadReconBreaks())
     .then(() => loadApprovalsQueue())
-    .then(() => loadAuditEvents());
+    .then(() => loadAuditEvents())
+    .then(() => loadOutboxDlq());
 }
 
 function decodeJwtClaims(token) {
@@ -390,6 +398,7 @@ function switchTab(tabId) {
     loadApprovalsQueue();
   } else if (tabId === 'tab-audit' && AuthState.token) {
     loadAuditEvents();
+    loadOutboxDlq();
   }
 }
 
@@ -2786,6 +2795,236 @@ async function copyAuditHash(hash, label) {
   showToast('info', label || 'SHA-256 Hash', hash);
 }
 
+const OUTBOX_STATUS_BADGES = {
+  DEAD_LETTER: 'badge-blocked',
+  FAILED: 'badge-blocked',
+  PENDING: 'badge-pending-checker',
+  PUBLISHED: 'badge-pass',
+};
+
+/**
+ * Fetches dead-lettered outbox events from GET /api/v1/outbox/dead-letters and renders `#outbox-dlq-table-body`.
+ */
+async function loadOutboxDlq() {
+  const emptyStateEl = document.getElementById('outbox-dlq-empty-state');
+  const emptyTitleEl = document.getElementById('outbox-dlq-empty-title');
+  const emptyDetailEl = document.getElementById('outbox-dlq-empty-detail');
+  const tableWrapperEl = document.getElementById('outbox-dlq-table-wrapper');
+  const tbodyEl = document.getElementById('outbox-dlq-table-body');
+  const countBadgeEl = document.getElementById('outbox-dlq-count-badge');
+  const refreshBtn = document.getElementById('btn-refresh-outbox-dlq');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !countBadgeEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    OutboxState.events = [];
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    countBadgeEl.textContent = 'Auth Required';
+    countBadgeEl.className = 'mono-code px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[10px] text-slate-400';
+    return null;
+  }
+
+  if (OutboxState.isLoading) {
+    return null;
+  }
+  OutboxState.isLoading = true;
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const payload = await apiFetch('/api/v1/outbox/dead-letters');
+    const events = Array.isArray(payload)
+      ? payload
+      : (Array.isArray(payload && payload.content) ? payload.content : []);
+    OutboxState.events = events;
+
+    countBadgeEl.textContent = `${events.length} Dead-Lettered`;
+    countBadgeEl.className = events.length > 0
+      ? 'mono-code px-2 py-0.5 rounded-full border border-rose-500/40 bg-rose-950/60 text-[10px] font-semibold text-rose-300'
+      : 'mono-code px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-950/60 text-[10px] font-semibold text-emerald-300';
+
+    renderOutboxDlqTable();
+    return events;
+  } catch (error) {
+    if (error && error.status === 403) {
+      OutboxState.events = [];
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      countBadgeEl.textContent = 'ADMIN Only';
+      countBadgeEl.className = 'mono-code px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-950/60 text-[10px] font-medium text-amber-300';
+      if (emptyTitleEl) {
+        emptyTitleEl.className = 'text-sm font-medium text-amber-300';
+        emptyTitleEl.textContent = '403 Forbidden — Outbox DLQ Requires ADMIN Role';
+      }
+      if (emptyDetailEl) {
+        emptyDetailEl.innerHTML = 'Switch persona to <span class="text-emerald-300 font-medium">Admin (admin.dave)</span> above to inspect dead-lettered events and replay Kafka messages.';
+      }
+      return null;
+    }
+    countBadgeEl.textContent = 'Load Error';
+    showToast(
+      'error',
+      'Failed to Load Outbox DLQ',
+      (error && (error.detail || error.message)) || 'Unable to query /api/v1/outbox/dead-letters',
+    );
+    return null;
+  } finally {
+    OutboxState.isLoading = false;
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+function renderOutboxDlqTable() {
+  const emptyStateEl = document.getElementById('outbox-dlq-empty-state');
+  const emptyTitleEl = document.getElementById('outbox-dlq-empty-title');
+  const emptyDetailEl = document.getElementById('outbox-dlq-empty-detail');
+  const tableWrapperEl = document.getElementById('outbox-dlq-table-wrapper');
+  const tbodyEl = document.getElementById('outbox-dlq-table-body');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl) {
+    return;
+  }
+
+  const events = OutboxState.events || [];
+  if (events.length === 0) {
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    if (emptyTitleEl) {
+      emptyTitleEl.className = 'text-sm font-medium text-emerald-300';
+      emptyTitleEl.textContent = 'Zero Dead-Lettered Outbox Events — All Kafka Relays Healthy';
+    }
+    if (emptyDetailEl) {
+      emptyDetailEl.textContent = 'All transactional outbox events published cleanly without exhausting max retries.';
+    }
+    return;
+  }
+
+  tbodyEl.innerHTML = events.map((ev) => {
+    const id = String(ev.id || '');
+    const shortId = id.length > 12 ? `${id.slice(0, 8)}…` : id;
+    const aggId = String(ev.aggregateId || '');
+    const shortAggId = aggId.length > 10 ? `${aggId.slice(0, 8)}…` : aggId;
+    const status = String(ev.status || 'DEAD_LETTER').toUpperCase();
+    const statusBadgeClass = OUTBOX_STATUS_BADGES[status] || 'badge-blocked';
+    const topic = ev.topic || 'ledgerguard.domain.events';
+    const lastError = String(ev.lastError || 'Max relay retries exhausted');
+    const isReplayable = status === 'DEAD_LETTER' || status === 'FAILED';
+    const isReplayingThis = OutboxState.replayingId === id;
+
+    return `
+      <tr class="hover:bg-slate-900/70 transition-colors">
+        <td class="px-2.5 py-2 whitespace-nowrap">
+          <div class="inline-flex items-center gap-1">
+            <span class="mono-code text-[11px] text-slate-300" title="${escapeHtml(id)}">${escapeHtml(shortId)}</span>
+            <button type="button" onclick="copyOutboxId('${escapeHtml(id)}')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Event UUID">
+              Copy
+            </button>
+          </div>
+          <div class="mono-code text-[10px] text-slate-500 mt-0.5">${escapeHtml(formatJournalTimestamp(ev.createdAt))}</div>
+        </td>
+        <td class="px-2.5 py-2 max-w-[160px]">
+          <div class="mono-code text-[11px] font-semibold text-slate-100 truncate" title="${escapeHtml(ev.eventType)}">${escapeHtml(ev.eventType)}</div>
+          <div class="mono-code text-[10px] text-slate-400 truncate" title="${escapeHtml(ev.aggregateType)} ${escapeHtml(aggId)}">${escapeHtml(ev.aggregateType)} &bull; ${escapeHtml(shortAggId)}</div>
+        </td>
+        <td class="px-2.5 py-2">
+          <div class="mono-code text-[10px] text-slate-400 mb-1">${escapeHtml(topic)}</div>
+          <span class="badge ${statusBadgeClass}">${escapeHtml(status)}</span>
+        </td>
+        <td class="px-2.5 py-2 max-w-[180px]">
+          <div class="mono-code text-[11px] text-rose-300 font-semibold">Retries: ${escapeHtml(ev.retryCount ?? 0)}</div>
+          <div class="text-[10px] text-slate-400 truncate mt-0.5" title="${escapeHtml(lastError)}">${escapeHtml(lastError)}</div>
+        </td>
+        <td class="px-2.5 py-2 text-right whitespace-nowrap">
+          <button type="button" onclick="replayOutboxEvent('${escapeHtml(id)}')" ${(!isReplayable || isReplayingThis) ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-600/80 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold text-white transition">
+            Replay Event
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  tableWrapperEl.classList.remove('hidden');
+  emptyStateEl.classList.add('hidden');
+}
+
+/**
+ * Replays a dead-lettered outbox event via POST /api/v1/outbox/dead-letters/{eventId}/replay (ADMIN only).
+ * @param {string} eventId
+ */
+async function replayOutboxEvent(eventId) {
+  if (OutboxState.replayingId || !eventId) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Admin (admin.dave) before replaying DLQ events.');
+    return null;
+  }
+
+  OutboxState.replayingId = String(eventId);
+  renderOutboxDlqTable();
+
+  try {
+    const result = await apiFetch(`/api/v1/outbox/dead-letters/${encodeURIComponent(eventId)}/replay`, {
+      method: 'POST',
+    });
+
+    showToast(
+      'success',
+      'Outbox Event Requeued for Relay',
+      `${result.eventType || 'Outbox event'} reset to ${result.status || 'PENDING'} (retryCount=${result.retryCount ?? 0}).`,
+    );
+
+    await loadOutboxDlq();
+    await loadAuditEvents();
+    return result;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Admin Role Required',
+        'DLQ replay requires ADMIN (admin.dave) role. Switch persona to Admin above and retry.',
+      );
+    } else if (status === 409) {
+      showToast('warn', '409 Replay Conflict', (error && error.detail) || 'Event is not in DEAD_LETTER status.');
+      await loadOutboxDlq();
+    } else {
+      showToast('error', 'DLQ Replay Failed', (error && (error.detail || error.message)) || 'Unable to replay outbox event');
+    }
+    return null;
+  } finally {
+    OutboxState.replayingId = null;
+    renderOutboxDlqTable();
+  }
+}
+
+/**
+ * Copies a single outbox event UUID to clipboard.
+ */
+async function copyOutboxId(eventId) {
+  if (!eventId) {
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(eventId);
+      showToast('info', 'Outbox Event UUID Copied', eventId);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  showToast('info', 'Outbox Event UUID', eventId);
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
@@ -2809,6 +3048,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadReconBreaks();
     await loadApprovalsQueue();
     await loadAuditEvents();
+    await loadOutboxDlq();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });

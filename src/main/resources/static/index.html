@@ -711,16 +711,43 @@
           </div>
         </div>
 
-        <div id="outbox-dlq-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+        <div id="outbox-dlq-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
             <div>
-              <h2 class="text-base font-semibold text-slate-100">Transactional Outbox &amp; Kafka Dead-Letter Queue</h2>
-              <p class="text-xs text-slate-400">ADMIN-only DLQ inspection &amp; audited replay trigger</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-slate-100">Transactional Outbox Dead-Letter Queue (DLQ) &amp; Admin Replay</h2>
+                <span id="outbox-dlq-count-badge" class="mono-code px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[10px] text-slate-400">
+                  0 Dead-Lettered
+                </span>
+              </div>
+              <p class="text-xs text-slate-400">ADMIN-only poison-pill inspection &amp; audited replay (<span class="mono-code text-slate-300">GET /api/v1/outbox/dead-letters</span>)</p>
             </div>
-            <span class="badge badge-blocked">ADMIN DLQ</span>
+
+            <button id="btn-refresh-outbox-dlq" type="button" onclick="loadOutboxDlq()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+              <span>Refresh</span>
+            </button>
           </div>
-          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-            Dead-letter events placeholder — hydrated in Audit &amp; DLQ UI step.
+
+          <div id="outbox-dlq-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-1.5">
+            <p id="outbox-dlq-empty-title" class="text-sm font-medium text-emerald-300">Zero Dead-Lettered Outbox Events &mdash; All Kafka Relays Healthy</p>
+            <p id="outbox-dlq-empty-detail" class="text-xs text-slate-400">
+              Outbox DLQ inspection &amp; replay require <span class="text-emerald-300 font-medium">Admin (admin.dave)</span> role.
+            </p>
+          </div>
+
+          <div id="outbox-dlq-table-wrapper" class="hidden overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
+            <table id="outbox-dlq-table" class="min-w-full divide-y divide-slate-800 text-xs">
+              <thead class="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Event ID</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Event Type &amp; Aggregate</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Kafka Topic &amp; Status</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Retries &amp; Last Error</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-right font-semibold">Action</th>
+                </tr>
+              </thead>
+              <tbody id="outbox-dlq-table-body" class="divide-y divide-slate-800/80 text-slate-200"></tbody>
+            </table>
           </div>
         </div>
       </div>
