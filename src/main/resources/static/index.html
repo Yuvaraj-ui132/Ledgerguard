@@ -431,16 +431,59 @@
           </div>
         </div>
 
-        <div id="recon-breaks-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+        <div id="recon-breaks-panel" class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-3">
             <div>
-              <h2 class="text-base font-semibold text-slate-100">Reconciliation Breaks Queue</h2>
-              <p class="text-xs text-slate-400">Residual breaks awaiting guardrailed AI triage &amp; Maker submission</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-slate-100">Reconciliation Breaks Workbench</h2>
+                <span id="breaks-count-badge" class="mono-code px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[10px] text-slate-400">0 Breaks</span>
+              </div>
+              <p class="text-xs text-slate-400">Residual discrepancies awaiting guardrailed AI triage &amp; Maker submission</p>
             </div>
-            <span class="badge badge-open">OPEN BREAKS</span>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-300">
+                <span id="breaks-batch-filter-badge" class="mono-code text-slate-300">All Batches</span>
+                <button id="btn-clear-batch-filter" type="button" onclick="clearReconBatchFilter()" class="hidden ml-1 text-slate-400 hover:text-rose-300 font-bold leading-none" title="Clear batch filter" aria-label="Clear batch filter">&times;</button>
+              </div>
+
+              <select id="breaks-status-filter" onchange="loadReconBreaks()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500" aria-label="Filter breaks by status">
+                <option value="ALL">All Statuses</option>
+                <option value="OPEN">OPEN</option>
+                <option value="AI_TRIAGED">AI_TRIAGED</option>
+                <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
+                <option value="RESOLVED">RESOLVED</option>
+                <option value="DISMISSED">DISMISSED</option>
+              </select>
+
+              <button id="btn-refresh-breaks" type="button" onclick="loadReconBreaks()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
-          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-            Break queue placeholder — hydrated in Reconciliation &amp; AI Triage UI step.
+
+          <div id="breaks-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-1.5">
+            <p class="text-sm font-medium text-slate-300">No reconciliation breaks match this filter</p>
+            <p class="text-xs text-slate-400">
+              Upload a settlement CSV batch on the left (via <span class="text-emerald-300 font-medium">Load Sample Razorpay CSV</span>) or switch status/batch filters above.
+            </p>
+          </div>
+
+          <div id="breaks-table-wrapper" class="hidden overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
+            <table id="recon-breaks-table" class="min-w-full divide-y divide-slate-800 text-xs">
+              <thead class="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Break ID</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Reference</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Discrepancy Type</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Expected vs Actual</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-right font-semibold">Variance</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-left font-semibold">Status</th>
+                  <th scope="col" class="px-2.5 py-2.5 text-right font-semibold">Action</th>
+                </tr>
+              </thead>
+              <tbody id="recon-breaks-table-body" class="divide-y divide-slate-800/80 text-slate-200"></tbody>
+            </table>
           </div>
         </div>
       </div>

@@ -44,6 +44,8 @@ const JournalsState = {
 const ReconState = {
   selectedBatchId: null,
   batches: [],
+  breaks: [],
+  selectedBreakId: null,
   selectedFileName: 'razorpay-settlement.csv',
   isUploading: false,
 };
@@ -141,6 +143,7 @@ async function switchPersona(username, roles, options = {}) {
     await loadAccounts();
     await loadJournals();
     await loadReconBatches();
+    await loadReconBreaks();
     return true;
   } catch (error) {
     if (!silent) {
@@ -203,7 +206,8 @@ function applyManualJwt() {
   showToast('success', 'Custom JWT Applied', `${claims.sub} [${normalizedRoles.join(', ')}] active`);
   Promise.resolve(loadAccounts())
     .then(() => loadJournals())
-    .then(() => loadReconBatches());
+    .then(() => loadReconBatches())
+    .then(() => loadReconBreaks());
 }
 
 function decodeJwtClaims(token) {
@@ -755,6 +759,15 @@ window.addEventListener('ledgerguard:demo-seeded', async () => {
   await loadAccounts();
   await loadJournals();
   await loadReconBatches();
+  await loadReconBreaks();
+});
+
+window.addEventListener('ledgerguard:recon-batch-uploaded', async () => {
+  await loadReconBreaks();
+});
+
+window.addEventListener('ledgerguard:recon-batch-selected', async () => {
+  await loadReconBreaks();
 });
 
 /**
@@ -1633,6 +1646,241 @@ function selectReconBatch(batchId) {
   window.dispatchEvent(new CustomEvent('ledgerguard:recon-batch-selected', { detail: { batchId, batch: matched || null } }));
 }
 
+const BREAK_REASON_BADGES = {
+  MISSING_INTERNAL_ENTRY: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+  AMOUNT_MISMATCH_BEYOND_TOLERANCE: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  DUPLICATE_SETTLEMENT: 'bg-orange-500/15 text-orange-300 border-orange-500/40',
+  TIMESTAMP_OUT_OF_WINDOW: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40',
+};
+
+const BREAK_STATUS_BADGES = {
+  OPEN: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  AI_TRIAGED: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
+  PENDING_APPROVAL: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40',
+  RESOLVED: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+  DISMISSED: 'bg-slate-700/50 text-slate-300 border-slate-600',
+};
+
+function updateBreaksBatchFilterBadge() {
+  const badgeEl = document.getElementById('breaks-batch-filter-badge');
+  const clearBtn = document.getElementById('btn-clear-batch-filter');
+  if (!badgeEl || !clearBtn) {
+    return;
+  }
+
+  if (!ReconState.selectedBatchId) {
+    badgeEl.textContent = 'All Batches';
+    badgeEl.title = 'Showing breaks across all settlement batches';
+    clearBtn.classList.add('hidden');
+    return;
+  }
+
+  const matched = (ReconState.batches || []).find((b) => String(b.id) === String(ReconState.selectedBatchId));
+  const label = matched && matched.batchReference
+    ? `Batch: ${matched.batchReference}`
+    : `Batch: ${String(ReconState.selectedBatchId).slice(0, 8)}…`;
+  badgeEl.textContent = label;
+  badgeEl.title = `Filtered to batch ${ReconState.selectedBatchId}`;
+  clearBtn.classList.remove('hidden');
+}
+
+/**
+ * Clears active batch selection and reloads breaks across all batches.
+ */
+async function clearReconBatchFilter() {
+  ReconState.selectedBatchId = null;
+  renderReconBatchesTable();
+  await loadReconBreaks();
+}
+
+/**
+ * Fetches paginated reconciliation breaks from GET /api/v1/reconciliation/breaks with status & batch filters.
+ */
+async function loadReconBreaks() {
+  const emptyStateEl = document.getElementById('breaks-empty-state');
+  const tableWrapperEl = document.getElementById('breaks-table-wrapper');
+  const tbodyEl = document.getElementById('recon-breaks-table-body');
+  const countBadgeEl = document.getElementById('breaks-count-badge');
+  const statusSelect = document.getElementById('breaks-status-filter');
+  const refreshBtn = document.getElementById('btn-refresh-breaks');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !countBadgeEl) {
+    return null;
+  }
+
+  updateBreaksBatchFilterBadge();
+
+  if (!AuthState.token) {
+    ReconState.breaks = [];
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    countBadgeEl.textContent = 'Auth Required';
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const params = new URLSearchParams({ page: '0', size: '50' });
+    const statusValue = statusSelect ? String(statusSelect.value || 'ALL').trim() : 'ALL';
+    if (statusValue && statusValue !== 'ALL') {
+      params.set('status', statusValue);
+    }
+    if (ReconState.selectedBatchId) {
+      params.set('batchId', ReconState.selectedBatchId);
+    }
+
+    const pageData = await apiFetch(`/api/v1/reconciliation/breaks?${params.toString()}`);
+    const breaks = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    ReconState.breaks = breaks;
+
+    const totalElements = typeof (pageData && pageData.totalElements) === 'number'
+      ? pageData.totalElements
+      : breaks.length;
+    countBadgeEl.textContent = `${totalElements} Break${totalElements === 1 ? '' : 's'}`;
+
+    renderReconBreaksTable();
+    return breaks;
+  } catch (error) {
+    countBadgeEl.textContent = 'Load Error';
+    showToast(
+      'error',
+      'Failed to Load Breaks',
+      (error && (error.detail || error.message)) || 'Unable to query /api/v1/reconciliation/breaks',
+    );
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+function renderReconBreaksTable() {
+  const emptyStateEl = document.getElementById('breaks-empty-state');
+  const tableWrapperEl = document.getElementById('breaks-table-wrapper');
+  const tbodyEl = document.getElementById('recon-breaks-table-body');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl) {
+    return;
+  }
+
+  const breaks = ReconState.breaks || [];
+  if (breaks.length === 0) {
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    return;
+  }
+
+  tbodyEl.innerHTML = breaks.map((brk) => {
+    const breakId = String(brk.id || '');
+    const shortId = breakId.length > 12 ? `${breakId.slice(0, 8)}…` : breakId;
+    const reason = String(brk.breakReason || 'UNKNOWN').toUpperCase();
+    const status = String(brk.status || 'OPEN').toUpperCase();
+    const reasonClass = BREAK_REASON_BADGES[reason] || 'bg-slate-800 text-slate-300 border-slate-700';
+    const statusClass = BREAK_STATUS_BADGES[status] || 'bg-slate-800 text-slate-300 border-slate-700';
+
+    const settledPaise = Number(brk.settledAmountPaise || 0);
+    const variancePaise = Number(brk.variancePaise || 0);
+    const hasCandidate = Boolean(brk.candidateJournalEntryId);
+    const expectedPaise = hasCandidate ? (settledPaise - variancePaise) : null;
+    const expectedHtml = expectedPaise !== null
+      ? `<span class="text-slate-300">${escapeHtml(formatPaise(expectedPaise))}</span>`
+      : '<span class="text-slate-500">No Ledger</span>';
+
+    const varianceColor = variancePaise < 0 ? 'text-rose-300' : 'text-amber-300';
+    const isSelected = Boolean(ReconState.selectedBreakId && ReconState.selectedBreakId === breakId);
+    const rowHighlight = isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-900/70';
+
+    return `
+      <tr class="${rowHighlight} transition-colors">
+        <td class="px-2.5 py-2.5 whitespace-nowrap">
+          <div class="inline-flex items-center gap-1">
+            <span class="mono-code text-[11px] text-slate-300" title="${escapeHtml(breakId)}">${escapeHtml(shortId)}</span>
+            <button type="button" onclick="copyBreakId('${escapeHtml(breakId)}')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Break UUID">
+              Copy
+            </button>
+          </div>
+        </td>
+        <td class="px-2.5 py-2.5 max-w-[180px]">
+          <div class="mono-code text-slate-100 font-medium truncate" title="${escapeHtml(brk.externalReference)}">${escapeHtml(brk.externalReference)}</div>
+          <div class="text-[10px] text-slate-400 truncate" title="${escapeHtml(brk.rawNarration || '')}">${escapeHtml(brk.rawNarration || '')}</div>
+        </td>
+        <td class="px-2.5 py-2.5 whitespace-nowrap">
+          <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold ${reasonClass}">
+            ${escapeHtml(reason)}
+          </span>
+        </td>
+        <td class="px-2.5 py-2.5 mono-code text-[11px] whitespace-nowrap">
+          ${expectedHtml} <span class="text-slate-600">vs</span> <span class="text-sky-300">${escapeHtml(formatPaise(settledPaise))}</span>
+        </td>
+        <td class="px-2.5 py-2.5 text-right mono-code whitespace-nowrap">
+          <div class="font-semibold ${varianceColor}">${escapeHtml(formatPaise(variancePaise))}</div>
+          <div class="text-[10px] text-slate-400">${escapeHtml(variancePaise.toLocaleString('en-IN'))} p</div>
+        </td>
+        <td class="px-2.5 py-2.5 whitespace-nowrap">
+          <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold ${statusClass}">
+            ${escapeHtml(status)}
+          </span>
+        </td>
+        <td class="px-2.5 py-2.5 text-right whitespace-nowrap">
+          <button type="button" onclick="selectBreakForTriage('${escapeHtml(breakId)}')" class="px-2.5 py-1 rounded border text-[11px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/60 text-sky-200'}">
+            ${isSelected ? 'Selected' : 'AI Triage'}
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  tableWrapperEl.classList.remove('hidden');
+  emptyStateEl.classList.add('hidden');
+}
+
+/**
+ * Copies a single Reconciliation Break UUID to clipboard.
+ */
+async function copyBreakId(breakId) {
+  if (!breakId) {
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(breakId);
+      showToast('info', 'Break UUID Copied', breakId);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  showToast('info', 'Break UUID', breakId);
+}
+
+/**
+ * Selects a break row for inspection/triage, highlights it, scrolls to `#ai-triage-drawer`, and dispatches `ledgerguard:break-selected`.
+ * @param {string} breakId
+ */
+function selectBreakForTriage(breakId) {
+  ReconState.selectedBreakId = breakId;
+  renderReconBreaksTable();
+
+  const matched = (ReconState.breaks || []).find((b) => String(b.id) === String(breakId));
+  const drawerEl = document.getElementById('ai-triage-drawer');
+  if (drawerEl && typeof drawerEl.scrollIntoView === 'function') {
+    drawerEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  showToast(
+    'info',
+    'Break Selected for AI Triage',
+    matched ? `${matched.externalReference} (${matched.breakReason})` : breakId,
+  );
+  window.dispatchEvent(new CustomEvent('ledgerguard:break-selected', {
+    detail: { breakId, breakItem: matched || null },
+  }));
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
@@ -1653,6 +1901,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadAccounts();
     await loadJournals();
     await loadReconBatches();
+    await loadReconBreaks();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });
