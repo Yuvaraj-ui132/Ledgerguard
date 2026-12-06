@@ -41,6 +41,13 @@ const JournalsState = {
   isReversing: false,
 };
 
+const ReconState = {
+  selectedBatchId: null,
+  batches: [],
+  selectedFileName: 'razorpay-settlement.csv',
+  isUploading: false,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -133,6 +140,7 @@ async function switchPersona(username, roles, options = {}) {
     }
     await loadAccounts();
     await loadJournals();
+    await loadReconBatches();
     return true;
   } catch (error) {
     if (!silent) {
@@ -193,7 +201,9 @@ function applyManualJwt() {
   input.value = '';
   revealManualJwtDrawer(false);
   showToast('success', 'Custom JWT Applied', `${claims.sub} [${normalizedRoles.join(', ')}] active`);
-  Promise.resolve(loadAccounts()).then(() => loadJournals());
+  Promise.resolve(loadAccounts())
+    .then(() => loadJournals())
+    .then(() => loadReconBatches());
 }
 
 function decodeJwtClaims(token) {
@@ -744,6 +754,7 @@ async function copyAccountUuid(uuid, code) {
 window.addEventListener('ledgerguard:demo-seeded', async () => {
   await loadAccounts();
   await loadJournals();
+  await loadReconBatches();
 });
 
 /**
@@ -1281,9 +1292,351 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+/**
+ * Generates a fresh `RZP-SETTLE-<timestamp>` batch reference into `#recon-batch-ref`.
+ */
+function regenerateReconBatchRef() {
+  const input = document.getElementById('recon-batch-ref');
+  if (!input) {
+    return '';
+  }
+  const ref = `RZP-SETTLE-${Date.now()}`;
+  input.value = ref;
+  return ref;
+}
+
+/**
+ * Loads DemoState.sampleRazorpayCsv into `#recon-csv-preview` (auto-seeding demo data if not yet seeded).
+ */
+async function loadSampleReconCsv() {
+  const previewEl = document.getElementById('recon-csv-preview');
+  const providerSelect = document.getElementById('recon-source-provider');
+  const fileInput = document.getElementById('recon-csv-file');
+  const sampleBtn = document.getElementById('btn-load-sample-csv');
+  if (!previewEl) {
+    return;
+  }
+
+  if (sampleBtn) {
+    sampleBtn.disabled = true;
+  }
+
+  try {
+    if (!DemoState.sampleRazorpayCsv) {
+      await seedDemoData();
+    }
+    if (!DemoState.sampleRazorpayCsv) {
+      showToast('warn', 'Sample CSV Unavailable', 'Seed Demo Data is required to generate sample Razorpay CSV.');
+      return;
+    }
+
+    previewEl.value = DemoState.sampleRazorpayCsv;
+    ReconState.selectedFileName = 'razorpay-sample-settlement.csv';
+    if (fileInput) {
+      fileInput.value = '';
+    }
+    if (providerSelect) {
+      providerSelect.value = 'RAZORPAY';
+    }
+    regenerateReconBatchRef();
+    showToast('info', 'Sample Razorpay CSV Loaded', 'Review rows or click Run 3-Pass Reconciliation.');
+  } finally {
+    if (sampleBtn) {
+      sampleBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Reads a user-selected local `.csv` file into `#recon-csv-preview`.
+ * @param {Event} event
+ */
+async function handleReconFileSelect(event) {
+  const fileInput = event && event.target;
+  const previewEl = document.getElementById('recon-csv-preview');
+  if (!fileInput || !previewEl || !fileInput.files || fileInput.files.length === 0) {
+    return;
+  }
+  const file = fileInput.files[0];
+  try {
+    const content = await file.text();
+    previewEl.value = content;
+    ReconState.selectedFileName = file.name || 'settlement-upload.csv';
+    showToast('info', 'CSV File Loaded', `${ReconState.selectedFileName} (${file.size} bytes) ready for reconciliation.`);
+  } catch {
+    showToast('error', 'File Read Failed', 'Could not read the selected CSV file.');
+  }
+}
+
+function renderReconLatestBatchBanner(batch) {
+  const bannerEl = document.getElementById('recon-latest-batch-banner');
+  if (!bannerEl || !batch) {
+    return;
+  }
+
+  const breakCount = Number(batch.breakCount || 0);
+  const exactCount = Number(batch.matchedExactCount || 0);
+  const feeCount = Number(batch.matchedFeeAdjustedCount || 0);
+  const fuzzyCount = Number(batch.matchedFuzzyCount || 0);
+  const totalMatched = exactCount + feeCount + fuzzyCount;
+
+  bannerEl.className = breakCount > 0
+    ? 'rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs space-y-1.5'
+    : 'rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs space-y-1.5';
+
+  bannerEl.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <span class="font-semibold ${breakCount > 0 ? 'text-amber-300' : 'text-emerald-300'}">
+        Batch Processed: ${escapeHtml(batch.batchReference || '')}
+      </span>
+      <span class="mono-code text-[11px] text-slate-300">${escapeHtml(batch.status || 'COMPLETED')}</span>
+    </div>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+      <div class="rounded bg-slate-950/80 border border-slate-800 px-2 py-1">
+        <div class="text-slate-400">Batch UUID</div>
+        <div class="mono-code text-slate-200 truncate" title="${escapeHtml(batch.id)}">${escapeHtml(String(batch.id || '').slice(0, 12))}…</div>
+      </div>
+      <div class="rounded bg-slate-950/80 border border-slate-800 px-2 py-1">
+        <div class="text-slate-400">Total Rows</div>
+        <div class="mono-code font-semibold text-slate-100">${escapeHtml(batch.totalRows ?? 0)}</div>
+      </div>
+      <div class="rounded bg-slate-950/80 border border-slate-800 px-2 py-1">
+        <div class="text-slate-400">Matched (P1/P2/P3)</div>
+        <div class="mono-code font-semibold text-emerald-300">${escapeHtml(totalMatched)} (${escapeHtml(exactCount)}/${escapeHtml(feeCount)}/${escapeHtml(fuzzyCount)})</div>
+      </div>
+      <div class="rounded bg-slate-950/80 border border-slate-800 px-2 py-1">
+        <div class="text-slate-400">Open Breaks</div>
+        <div class="mono-code font-semibold ${breakCount > 0 ? 'text-amber-300' : 'text-emerald-300'}">${escapeHtml(breakCount)}</div>
+      </div>
+    </div>
+  `;
+  bannerEl.classList.remove('hidden');
+}
+
+/**
+ * Uploads the settlement CSV payload via multipart/form-data to POST /api/v1/reconciliation/batches/upload.
+ */
+async function submitReconCsvUpload() {
+  if (ReconState.isUploading) {
+    return null;
+  }
+
+  const batchRefInput = document.getElementById('recon-batch-ref');
+  const providerSelect = document.getElementById('recon-source-provider');
+  const previewEl = document.getElementById('recon-csv-preview');
+  const fileInput = document.getElementById('recon-csv-file');
+  const uploadBtn = document.getElementById('btn-upload-recon-csv');
+  if (!batchRefInput || !providerSelect || !previewEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Ops Maker (ops.alice) or Admin before uploading.');
+    return null;
+  }
+
+  let batchReference = (batchRefInput.value || '').trim();
+  if (!batchReference) {
+    batchReference = regenerateReconBatchRef();
+  }
+  const sourceProvider = (providerSelect.value || 'RAZORPAY').trim();
+  let csvText = (previewEl.value || '').trim();
+  let fileName = ReconState.selectedFileName || 'razorpay-settlement.csv';
+
+  if (!csvText && fileInput && fileInput.files && fileInput.files.length > 0) {
+    const file = fileInput.files[0];
+    csvText = (await file.text()).trim();
+    fileName = file.name || fileName;
+    previewEl.value = csvText;
+  }
+
+  if (!csvText) {
+    showToast('warn', 'CSV Required', 'Load sample Razorpay CSV or paste/select a settlement CSV first.');
+    return null;
+  }
+
+  const formData = new FormData();
+  formData.append('file', new Blob([csvText], { type: 'text/csv' }), fileName);
+  formData.append('batchReference', batchReference);
+  formData.append('sourceProvider', sourceProvider);
+
+  ReconState.isUploading = true;
+  if (uploadBtn) {
+    uploadBtn.disabled = true;
+  }
+
+  try {
+    const batchSummary = await apiFetch('/api/v1/reconciliation/batches/upload', {
+      method: 'POST',
+      body: formData,
+    });
+
+    ReconState.selectedBatchId = batchSummary.id || null;
+    renderReconLatestBatchBanner(batchSummary);
+
+    showToast(
+      'success',
+      '3-Pass Reconciliation Complete',
+      `Batch ${batchSummary.batchReference}: ${batchSummary.matchedExactCount} exact, ${batchSummary.matchedFeeAdjustedCount} fee-adj, ${batchSummary.matchedFuzzyCount} fuzzy, ${batchSummary.breakCount} break(s).`,
+    );
+
+    regenerateReconBatchRef();
+    window.dispatchEvent(new CustomEvent('ledgerguard:recon-batch-uploaded', { detail: batchSummary }));
+    await loadReconBatches();
+    return batchSummary;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Ops Maker Role Required',
+        'CSV reconciliation upload requires OPS_MAKER (ops.alice) or ADMIN role. Switch persona above and retry.',
+      );
+    } else if (status === 409) {
+      showToast(
+        'error',
+        '409 Duplicate Settlement Batch',
+        (error && error.detail) || 'This exact CSV SHA-256 or batch reference was already ingested.',
+      );
+    } else {
+      showToast(
+        'error',
+        'Reconciliation Upload Failed',
+        (error && (error.detail || error.message)) || 'Unable to process CSV batch.',
+      );
+    }
+    return null;
+  } finally {
+    ReconState.isUploading = false;
+    if (uploadBtn) {
+      uploadBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Fetches paginated reconciliation batches from GET /api/v1/reconciliation/batches and renders `#recon-batches-table-body`.
+ */
+async function loadReconBatches() {
+  const emptyStateEl = document.getElementById('recon-batches-empty-state');
+  const tableWrapperEl = document.getElementById('recon-batches-table-wrapper');
+  const tbodyEl = document.getElementById('recon-batches-table-body');
+  const countBadgeEl = document.getElementById('recon-batches-count-badge');
+  const refreshBtn = document.getElementById('btn-refresh-recon-batches');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !countBadgeEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    ReconState.batches = [];
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    countBadgeEl.textContent = '0';
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const pageData = await apiFetch('/api/v1/reconciliation/batches?page=0&size=25');
+    const batches = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    ReconState.batches = batches;
+
+    const totalElements = typeof (pageData && pageData.totalElements) === 'number'
+      ? pageData.totalElements
+      : batches.length;
+    countBadgeEl.textContent = String(totalElements);
+
+    renderReconBatchesTable();
+    return batches;
+  } catch (error) {
+    showToast(
+      'error',
+      'Failed to Load Recon Batches',
+      (error && (error.detail || error.message)) || 'Unable to query /api/v1/reconciliation/batches',
+    );
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+function renderReconBatchesTable() {
+  const emptyStateEl = document.getElementById('recon-batches-empty-state');
+  const tableWrapperEl = document.getElementById('recon-batches-table-wrapper');
+  const tbodyEl = document.getElementById('recon-batches-table-body');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl) {
+    return;
+  }
+
+  const batches = ReconState.batches || [];
+  if (batches.length === 0) {
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    return;
+  }
+
+  tbodyEl.innerHTML = batches.map((batch) => {
+    const batchId = String(batch.id || '');
+    const shortId = batchId.length > 12 ? `${batchId.slice(0, 8)}…` : batchId;
+    const isSelected = Boolean(ReconState.selectedBatchId && ReconState.selectedBatchId === batchId);
+    const breakCount = Number(batch.breakCount || 0);
+    const rowHighlight = isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-900/70';
+
+    return `
+      <tr class="${rowHighlight} transition-colors">
+        <td class="px-2.5 py-2 mono-code text-slate-300 whitespace-nowrap" title="${escapeHtml(batchId)}">${escapeHtml(shortId)}</td>
+        <td class="px-2.5 py-2 mono-code text-slate-400 whitespace-nowrap">${escapeHtml(formatJournalTimestamp(batch.createdAt))}</td>
+        <td class="px-2.5 py-2 max-w-[170px]">
+          <div class="font-medium text-slate-100 truncate" title="${escapeHtml(batch.batchReference)}">${escapeHtml(batch.batchReference)}</div>
+          <div class="text-[10px] text-slate-400 mono-code">${escapeHtml(batch.sourceProvider)}</div>
+        </td>
+        <td class="px-2.5 py-2 text-right mono-code text-slate-200 whitespace-nowrap">${escapeHtml(batch.totalRows ?? 0)}</td>
+        <td class="px-2.5 py-2 text-right mono-code text-emerald-300 whitespace-nowrap" title="Exact: ${escapeHtml(batch.matchedExactCount ?? 0)}, Fee-Adj: ${escapeHtml(batch.matchedFeeAdjustedCount ?? 0)}, Fuzzy: ${escapeHtml(batch.matchedFuzzyCount ?? 0)}">${escapeHtml(batch.matchedExactCount ?? 0)}</td>
+        <td class="px-2.5 py-2 text-right whitespace-nowrap">
+          <span class="mono-code inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${breakCount > 0 ? 'bg-amber-500/15 text-amber-300 border-amber-500/40' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'}">
+            ${escapeHtml(breakCount)}
+          </span>
+        </td>
+        <td class="px-2.5 py-2 text-right whitespace-nowrap">
+          <button type="button" onclick="selectReconBatch('${escapeHtml(batchId)}')" class="px-2 py-1 rounded border text-[10px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300'}">
+            ${isSelected ? 'Selected' : 'Select Batch'}
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  tableWrapperEl.classList.remove('hidden');
+  emptyStateEl.classList.add('hidden');
+}
+
+/**
+ * Selects a reconciliation batch for downstream Break Workbench inspection.
+ * @param {string} batchId
+ */
+function selectReconBatch(batchId) {
+  ReconState.selectedBatchId = batchId;
+  renderReconBatchesTable();
+  const matched = (ReconState.batches || []).find((b) => String(b.id) === String(batchId));
+  showToast(
+    'info',
+    'Batch Selected',
+    matched ? `${matched.batchReference} (${matched.breakCount} breaks)` : batchId,
+  );
+  window.dispatchEvent(new CustomEvent('ledgerguard:recon-batch-selected', { detail: { batchId, batch: matched || null } }));
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
+  regenerateReconBatchRef();
 
   const amountInput = document.getElementById('ingest-amount-paise');
   if (amountInput) {
@@ -1299,6 +1652,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderPersonaBar();
     await loadAccounts();
     await loadJournals();
+    await loadReconBatches();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });

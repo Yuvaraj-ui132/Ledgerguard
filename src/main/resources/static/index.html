@@ -336,16 +336,98 @@
     <!-- Tab 2: 3-Pass Reconciliation & AI Triage -->
     <section id="tab-recon" class="tab-panel hidden space-y-6">
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div id="recon-upload-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-          <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+        <div id="recon-upload-panel" class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <div>
-              <h2 class="text-base font-semibold text-slate-100">Settlement CSV / Batch Upload</h2>
-              <p class="text-xs text-slate-400">Pass 1 Exact &bull; Pass 2 MDR+GST Tolerance &bull; Pass 3 Fuzzy Window</p>
+              <h2 class="text-base font-semibold text-slate-100">3-Pass Gateway Settlement CSV Upload &amp; Batch History</h2>
+              <p class="text-xs text-slate-400">Pass 1 Exact &bull; Pass 2 MDR+GST Tolerance &bull; Pass 3 Fuzzy Window (<span class="mono-code text-slate-300">POST /api/v1/reconciliation/batches/upload</span>)</p>
             </div>
             <span class="badge badge-pending-checker">3-Pass Engine</span>
           </div>
-          <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-            Settlement CSV upload &amp; batch summary placeholder — hydrated in Reconciliation UI step.
+
+          <div class="space-y-3 text-xs">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label for="recon-batch-ref" class="block text-[11px] font-medium text-slate-300 mb-1">
+                  Batch Reference
+                </label>
+                <div class="flex items-center gap-1.5">
+                  <input id="recon-batch-ref" type="text" maxlength="128" required class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 mono-code focus:outline-none focus:border-sky-500" placeholder="RZP-SETTLE-..." />
+                  <button type="button" onclick="regenerateReconBatchRef()" class="px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] font-medium text-slate-300 whitespace-nowrap transition" title="Generate new batch reference">
+                    New
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label for="recon-source-provider" class="block text-[11px] font-medium text-slate-300 mb-1">
+                  Source Gateway / Provider
+                </label>
+                <select id="recon-source-provider" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500">
+                  <option value="RAZORPAY">RAZORPAY</option>
+                  <option value="STRIPE">STRIPE</option>
+                  <option value="CASHFREE">CASHFREE</option>
+                  <option value="HDFC_CMS">HDFC_CMS</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 text-[11px] text-slate-300">
+                <span class="font-medium">CSV File:</span>
+                <input id="recon-csv-file" type="file" accept=".csv,text/csv" onchange="handleReconFileSelect(event)" class="text-[11px] text-slate-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-slate-700 file:text-[11px] file:font-medium file:bg-slate-950 file:text-slate-200 hover:file:bg-slate-800 cursor-pointer" />
+              </label>
+
+              <button id="btn-load-sample-csv" type="button" onclick="loadSampleReconCsv()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-[11px] font-medium text-emerald-300 transition">
+                <span>Load Sample Razorpay CSV</span>
+              </button>
+            </div>
+
+            <div>
+              <label for="recon-csv-preview" class="block text-[11px] font-medium text-slate-300 mb-1">
+                Settlement CSV Payload Preview / Editor
+              </label>
+              <textarea id="recon-csv-preview" rows="5" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-[11px] text-slate-200 mono-code placeholder:text-slate-600 focus:outline-none focus:border-sky-500" placeholder="external_reference,settled_amount_paise,reported_fee_paise,currency,settled_at,raw_narration"></textarea>
+            </div>
+
+            <button id="btn-upload-recon-csv" type="button" onclick="submitReconCsvUpload()" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
+              <span>Run 3-Pass Reconciliation</span>
+            </button>
+          </div>
+
+          <div id="recon-latest-batch-banner" class="hidden rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs space-y-1.5"></div>
+
+          <div class="border-t border-slate-800 pt-3 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Recent Reconciliation Batches</h3>
+                <span id="recon-batches-count-badge" class="mono-code px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[10px] text-slate-400">0</span>
+              </div>
+              <button id="btn-refresh-recon-batches" type="button" onclick="loadReconBatches()" class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-[11px] font-medium text-slate-300 transition">
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div id="recon-batches-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-4 text-center text-[11px] text-slate-400">
+              No settlement batches uploaded yet. Click <span class="text-emerald-300 font-medium">Load Sample Razorpay CSV</span> and run 3-Pass Reconciliation.
+            </div>
+
+            <div id="recon-batches-table-wrapper" class="hidden overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
+              <table id="recon-batches-table" class="min-w-full divide-y divide-slate-800 text-[11px]">
+                <thead class="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th scope="col" class="px-2.5 py-2 text-left font-semibold">Batch ID</th>
+                    <th scope="col" class="px-2.5 py-2 text-left font-semibold">Uploaded At</th>
+                    <th scope="col" class="px-2.5 py-2 text-left font-semibold">Source / Reference</th>
+                    <th scope="col" class="px-2.5 py-2 text-right font-semibold">Total Rows</th>
+                    <th scope="col" class="px-2.5 py-2 text-right font-semibold">Exact Matches</th>
+                    <th scope="col" class="px-2.5 py-2 text-right font-semibold">Breaks Detected</th>
+                    <th scope="col" class="px-2.5 py-2 text-right font-semibold">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="recon-batches-table-body" class="divide-y divide-slate-800/80 text-slate-200"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 
