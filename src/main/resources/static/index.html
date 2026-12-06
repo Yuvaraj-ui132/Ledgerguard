@@ -601,16 +601,61 @@
 
     <!-- Tab 3: Four-Eyes Maker-Checker Queue -->
     <section id="tab-approvals" class="tab-panel hidden space-y-6">
-      <div id="approvals-queue-panel" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+      <div id="approvals-queue-panel" class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
-            <h2 class="text-base font-semibold text-slate-100">Four-Eyes Maker-Checker Approval Queue</h2>
-            <p class="text-xs text-slate-400">JWT subject anti-spoofing, distinct Maker/Checker enforcement, and atomic ADJUSTMENT posting</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-base font-semibold text-slate-100">Four-Eyes Maker-Checker Approval Queue</h2>
+              <span id="approvals-count-badge" class="mono-code px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[10px] text-slate-400">0 Requests</span>
+            </div>
+            <p class="text-xs text-slate-400">JWT subject anti-spoofing, distinct Maker/Checker enforcement, and atomic ADJUSTMENT posting (<span class="mono-code text-slate-300">POST /api/v1/approvals/{id}/decision</span>)</p>
           </div>
-          <span class="badge badge-pending-checker">FOUR-EYES GOVERNANCE</span>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="approvals-sod-banner" class="mono-code px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-300">
+              Checker Privilege Check Pending
+            </span>
+
+            <select id="approvals-status-filter" onchange="loadApprovalsQueue()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500" aria-label="Filter approvals by status">
+              <option value="ALL">All Statuses</option>
+              <option value="PENDING_CHECKER">PENDING_CHECKER</option>
+              <option value="APPROVED_AND_POSTED">APPROVED_AND_POSTED</option>
+              <option value="REJECTED">REJECTED</option>
+            </select>
+
+            <button id="btn-refresh-approvals" type="button" onclick="loadApprovalsQueue()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
-        <div class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-          Pending approvals queue placeholder — hydrated in Approvals UI step.
+
+        <div class="flex flex-col sm:flex-row sm:items-center gap-2 bg-slate-950/70 border border-slate-800 rounded-lg p-3 text-xs">
+          <label for="checker-decision-comment" class="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+            Checker Decision Note:
+          </label>
+          <input id="checker-decision-comment" type="text" value="Verified against gateway settlement trace and approved" class="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500" placeholder="Enter Checker sign-off or rejection rationale" />
+        </div>
+
+        <div id="approvals-empty-state" class="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-1.5">
+          <p class="text-sm font-medium text-slate-300">No approval requests match the current filter</p>
+          <p class="text-xs text-slate-400">
+            Triage an open break in Tab 2 as <span class="text-sky-300 font-medium">Ops Maker</span> and submit it for Checker review, then switch to <span class="text-emerald-300 font-medium">Ops Checker (lead.bob)</span> to approve or reject.
+          </p>
+        </div>
+
+        <div id="approvals-table-wrapper" class="hidden overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
+          <table id="approvals-table" class="min-w-full divide-y divide-slate-800 text-xs">
+            <thead class="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400">
+              <tr>
+                <th scope="col" class="px-3 py-2.5 text-left font-semibold">Approval ID</th>
+                <th scope="col" class="px-3 py-2.5 text-left font-semibold">Maker &amp; Rationale</th>
+                <th scope="col" class="px-3 py-2.5 text-left font-semibold">Proposed Adjustment</th>
+                <th scope="col" class="px-3 py-2.5 text-left font-semibold">Status</th>
+                <th scope="col" class="px-3 py-2.5 text-right font-semibold">Checker Action</th>
+              </tr>
+            </thead>
+            <tbody id="approvals-table-body" class="divide-y divide-slate-800/80 text-slate-200"></tbody>
+          </table>
         </div>
       </div>
     </section>

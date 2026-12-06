@@ -57,6 +57,11 @@ const TriageState = {
   isSubmittingApproval: false,
 };
 
+const ApprovalsState = {
+  items: [],
+  isDecidingId: null,
+};
+
 let toastTimeoutId = null;
 let expiryTickerId = null;
 let isSeedingDemo = false;
@@ -151,6 +156,7 @@ async function switchPersona(username, roles, options = {}) {
     await loadJournals();
     await loadReconBatches();
     await loadReconBreaks();
+    await loadApprovalsQueue();
     return true;
   } catch (error) {
     if (!silent) {
@@ -214,7 +220,8 @@ function applyManualJwt() {
   Promise.resolve(loadAccounts())
     .then(() => loadJournals())
     .then(() => loadReconBatches())
-    .then(() => loadReconBreaks());
+    .then(() => loadReconBreaks())
+    .then(() => loadApprovalsQueue());
 }
 
 function decodeJwtClaims(token) {
@@ -369,6 +376,10 @@ function switchTab(tabId) {
       button.setAttribute('aria-selected', 'false');
     }
   });
+
+  if (tabId === 'tab-approvals' && AuthState.token) {
+    loadApprovalsQueue();
+  }
 }
 
 /**
@@ -2195,6 +2206,324 @@ async function submitTriageToApprovalQueue() {
   }
 }
 
+const APPROVAL_STATUS_BADGES = {
+  PENDING_CHECKER: 'badge-pending-checker',
+  APPROVED_AND_POSTED: 'badge-approved-and-posted',
+  REJECTED: 'badge-rejected',
+};
+
+function updateApprovalsSodBanner() {
+  const bannerEl = document.getElementById('approvals-sod-banner');
+  if (!bannerEl) {
+    return;
+  }
+
+  if (!AuthState.token) {
+    bannerEl.textContent = 'Auth Required';
+    bannerEl.className = 'mono-code px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-400';
+    return;
+  }
+
+  const roles = Array.isArray(AuthState.roles) ? AuthState.roles : [];
+  const hasCheckerPrivilege = roles.includes('OPS_CHECKER') || roles.includes('ADMIN');
+  if (hasCheckerPrivilege) {
+    bannerEl.textContent = `Checker Active (${AuthState.username}) • Distinct Maker only`;
+    bannerEl.className = 'mono-code px-2.5 py-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 text-[11px] font-semibold text-emerald-300';
+  } else {
+    bannerEl.textContent = `Read-Only (${AuthState.username || 'Operator'}) • Switch to Ops Checker (lead.bob) to decide`;
+    bannerEl.className = 'mono-code px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-950/60 text-[11px] font-medium text-amber-300';
+  }
+}
+
+window.addEventListener('ledgerguard:approval-created', async () => {
+  await loadApprovalsQueue();
+});
+
+/**
+ * Fetches paginated approval requests from GET /api/v1/approvals and renders `#approvals-table-body`.
+ */
+async function loadApprovalsQueue() {
+  const emptyStateEl = document.getElementById('approvals-empty-state');
+  const tableWrapperEl = document.getElementById('approvals-table-wrapper');
+  const tbodyEl = document.getElementById('approvals-table-body');
+  const countBadgeEl = document.getElementById('approvals-count-badge');
+  const statusSelect = document.getElementById('approvals-status-filter');
+  const refreshBtn = document.getElementById('btn-refresh-approvals');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !countBadgeEl) {
+    return null;
+  }
+
+  updateApprovalsSodBanner();
+
+  if (!AuthState.token) {
+    ApprovalsState.items = [];
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    countBadgeEl.textContent = 'Auth Required';
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const params = new URLSearchParams({ page: '0', size: '25' });
+    const statusValue = statusSelect ? String(statusSelect.value || 'ALL').trim() : 'ALL';
+    if (statusValue && statusValue !== 'ALL') {
+      params.set('status', statusValue);
+    }
+
+    const pageData = await apiFetch(`/api/v1/approvals?${params.toString()}`);
+    const items = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    ApprovalsState.items = items;
+
+    const totalElements = typeof (pageData && pageData.totalElements) === 'number'
+      ? pageData.totalElements
+      : items.length;
+    countBadgeEl.textContent = `${totalElements} Request${totalElements === 1 ? '' : 's'}`;
+
+    renderApprovalsTable();
+    return items;
+  } catch (error) {
+    if (error && error.status === 403) {
+      ApprovalsState.items = [];
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      countBadgeEl.textContent = '403 Role Restricted';
+      return null;
+    }
+    countBadgeEl.textContent = 'Load Error';
+    showToast(
+      'error',
+      'Failed to Load Approvals',
+      (error && (error.detail || error.message)) || 'Unable to query /api/v1/approvals',
+    );
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+function renderApprovalsTable() {
+  const emptyStateEl = document.getElementById('approvals-empty-state');
+  const tableWrapperEl = document.getElementById('approvals-table-wrapper');
+  const tbodyEl = document.getElementById('approvals-table-body');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl) {
+    return;
+  }
+
+  const items = ApprovalsState.items || [];
+  if (items.length === 0) {
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    return;
+  }
+
+  const currentActorLower = (AuthState.username || '').trim().toLowerCase();
+
+  tbodyEl.innerHTML = items.map((item) => {
+    const id = String(item.id || '');
+    const shortId = id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+    const status = String(item.status || 'PENDING_CHECKER').toUpperCase();
+    const statusBadgeClass = APPROVAL_STATUS_BADGES[status] || 'badge-pending-checker';
+
+    const makerUserId = String(item.makerUserId || 'unknown');
+    const isSelfAuthored = Boolean(
+      status === 'PENDING_CHECKER'
+      && currentActorLower
+      && makerUserId.trim().toLowerCase() === currentActorLower,
+    );
+
+    const selfApprovalBadge = isSelfAuthored
+      ? '<span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded border border-amber-500/50 bg-amber-500/20 text-[9px] font-bold tracking-wide text-amber-300">SELF-APPROVAL BLOCKED</span>'
+      : '';
+
+    const matchedBreak = (ReconState.breaks || []).find((b) => String(b.id) === String(item.breakId));
+    const matchedProposal = TriageState.latestTriage && String(TriageState.latestTriage.id) === String(item.proposalId)
+      ? TriageState.latestTriage
+      : null;
+
+    const actionLabel = item.proposedAction
+      || (matchedProposal && matchedProposal.proposedAction)
+      || (matchedBreak && matchedBreak.breakReason)
+      || 'ADJUSTMENT_PROPOSAL';
+    const rawAmount = typeof item.adjustmentAmountPaise === 'number'
+      ? item.adjustmentAmountPaise
+      : (matchedProposal && typeof matchedProposal.adjustmentAmountPaise === 'number'
+        ? matchedProposal.adjustmentAmountPaise
+        : (matchedBreak ? Math.abs(Number(matchedBreak.variancePaise || 0)) : null));
+    const amountHtml = rawAmount !== null
+      ? `<span class="mono-code text-emerald-300 font-semibold">${escapeHtml(formatPaise(rawAmount))}</span> <span class="mono-code text-[10px] text-slate-400">(${escapeHtml(Number(rawAmount).toLocaleString('en-IN'))} p)</span>`
+      : `<span class="mono-code text-[10px] text-slate-400">Break ${escapeHtml(String(item.breakId || '').slice(0, 8))}…</span>`;
+
+    const refSubline = matchedBreak && matchedBreak.externalReference
+      ? `Ref: ${matchedBreak.externalReference}`
+      : `Proposal: ${String(item.proposalId || '').slice(0, 8)}…`;
+
+    let actionCellHtml = '';
+    if (status === 'PENDING_CHECKER') {
+      const decidingThis = ApprovalsState.isDecidingId === id;
+      actionCellHtml = `
+        <div class="inline-flex items-center justify-end gap-1.5">
+          <button type="button" onclick="decideApproval('${escapeHtml(id)}', 'approve')" ${decidingThis ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-emerald-500/50 bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-50 text-[11px] font-semibold text-white transition">
+            Approve &amp; Post
+          </button>
+          <button type="button" onclick="decideApproval('${escapeHtml(id)}', 'reject')" ${decidingThis ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-50 text-[11px] font-medium text-rose-200 transition">
+            Reject
+          </button>
+        </div>
+      `;
+    } else if (status === 'APPROVED_AND_POSTED' && item.postedJournalEntryId) {
+      const jId = String(item.postedJournalEntryId);
+      const shortJId = jId.length > 12 ? `${jId.slice(0, 8)}…` : jId;
+      actionCellHtml = `
+        <button type="button" onclick="copyApprovalUuid('${escapeHtml(jId)}', 'Posted Journal UUID')" class="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-500/30 bg-emerald-950/40 hover:bg-emerald-900/40 text-[10px] mono-code text-emerald-300 transition" title="Posted Journal ID: ${escapeHtml(jId)}">
+          Journal: ${escapeHtml(shortJId)}
+        </button>
+      `;
+    } else {
+      actionCellHtml = `<span class="mono-code text-[10px] text-slate-400">Decided by ${escapeHtml(item.checkerUserId || 'checker')}</span>`;
+    }
+
+    const rowBg = isSelfAuthored ? 'bg-amber-950/15 hover:bg-amber-950/25' : 'hover:bg-slate-900/70';
+
+    return `
+      <tr class="${rowBg} transition-colors">
+        <td class="px-3 py-2.5 whitespace-nowrap">
+          <div class="inline-flex items-center gap-1.5">
+            <span class="mono-code text-[11px] text-slate-300" title="${escapeHtml(id)}">${escapeHtml(shortId)}</span>
+            <button type="button" onclick="copyApprovalUuid('${escapeHtml(id)}', 'Approval Request UUID')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Approval UUID">
+              Copy
+            </button>
+          </div>
+          <div class="text-[10px] text-slate-500 mono-code mt-0.5">${escapeHtml(formatJournalTimestamp(item.createdAt))}</div>
+        </td>
+        <td class="px-3 py-2.5 max-w-[240px]">
+          <div class="flex flex-wrap items-center">
+            <span class="mono-code text-slate-100 font-medium">${escapeHtml(makerUserId)}</span>
+            ${selfApprovalBadge}
+          </div>
+          <div class="text-[11px] text-slate-400 truncate mt-0.5" title="${escapeHtml(item.makerComment || '')}">${escapeHtml(item.makerComment || 'No maker comment')}</div>
+        </td>
+        <td class="px-3 py-2.5">
+          <div class="mono-code text-[11px] text-sky-300 font-medium">${escapeHtml(actionLabel)}</div>
+          <div class="mt-0.5">${amountHtml}</div>
+          <div class="mono-code text-[10px] text-slate-500 mt-0.5">${escapeHtml(refSubline)}</div>
+        </td>
+        <td class="px-3 py-2.5 whitespace-nowrap">
+          <span class="badge ${statusBadgeClass}">${escapeHtml(status)}</span>
+          ${item.checkerUserId ? `<div class="text-[10px] text-slate-400 mono-code mt-1">${escapeHtml(item.checkerUserId)}</div>` : ''}
+        </td>
+        <td class="px-3 py-2.5 text-right whitespace-nowrap">
+          ${actionCellHtml}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  tableWrapperEl.classList.remove('hidden');
+  emptyStateEl.classList.add('hidden');
+}
+
+async function copyApprovalUuid(uuid, label) {
+  if (!uuid) {
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(uuid);
+      showToast('info', `${label} Copied`, uuid);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  showToast('info', label, uuid);
+}
+
+/**
+ * Submits Checker APPROVE or REJECT decision via POST /api/v1/approvals/{id}/decision.
+ * Enforces distinct Maker/Checker four-eyes segregation and refreshes ledger/journals/breaks on approval.
+ * @param {string} approvalId
+ * @param {'approve'|'reject'|'APPROVE'|'REJECT'} decision
+ */
+async function decideApproval(approvalId, decision) {
+  if (ApprovalsState.isDecidingId || !approvalId) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to Ops Checker (lead.bob) before deciding.');
+    return null;
+  }
+
+  const normalizedDecision = String(decision || '').trim().toUpperCase() === 'REJECT' ? 'REJECT' : 'APPROVE';
+  const commentInput = document.getElementById('checker-decision-comment');
+  const checkerComment = commentInput && commentInput.value.trim()
+    ? commentInput.value.trim()
+    : (normalizedDecision === 'APPROVE' ? 'Verified and approved via Ops Console' : 'Rejected via Ops Console');
+
+  ApprovalsState.isDecidingId = String(approvalId);
+  renderApprovalsTable();
+
+  try {
+    const result = await apiFetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        checkerUserId: AuthState.username || '',
+        decision: normalizedDecision,
+        checkerComment,
+      }),
+    });
+
+    if (normalizedDecision === 'APPROVE') {
+      showToast(
+        'success',
+        'Approved & Adjustment Journal Posted',
+        `Posted journal ${String(result.postedJournalEntryId || '').slice(0, 12)}… and indexed resolved precedent into pgvector.`,
+      );
+      await loadApprovalsQueue();
+      await loadAccounts();
+      await loadJournals();
+      await loadReconBreaks();
+    } else {
+      showToast(
+        'info',
+        'Proposal Rejected',
+        `Approval ${String(result.id || '').slice(0, 12)}… marked REJECTED by ${result.checkerUserId || AuthState.username}.`,
+      );
+      await loadApprovalsQueue();
+      await loadReconBreaks();
+    }
+    return result;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403 || status === 409 || status === 422) {
+      showToast(
+        'error',
+        'Four-Eyes Segregation-of-Duties Blocked',
+        `${(error && (error.detail || error.message)) || 'Checker decision rejected.'} Switch persona to Ops Checker (lead.bob) to approve another Maker's request.`,
+      );
+    } else {
+      showToast(
+        'error',
+        'Approval Decision Failed',
+        (error && (error.detail || error.message)) || 'Unable to submit Checker decision',
+      );
+    }
+    return null;
+  } finally {
+    ApprovalsState.isDecidingId = null;
+    renderApprovalsTable();
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
@@ -2216,6 +2545,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadJournals();
     await loadReconBatches();
     await loadReconBreaks();
+    await loadApprovalsQueue();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });
