@@ -1,0 +1,24 @@
+# Production profile overrides for zero-cost / managed cloud deployments (Render + Neon + Upstash)
+spring:
+  datasource:
+    hikari:
+      # Free-tier Neon PostgreSQL connection pool sizing & SSL idle-connection recycling
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 10000
+      idle-timeout: 300000
+      max-lifetime: 600000
+      keepalive-time: 120000
+
+management:
+  endpoint:
+    health:
+      show-details: when_authorized
+
+ledgerguard:
+  security:
+    # Require explicit >=32-byte secret in prod (Render generateValue: true supplies 32+ chars)
+    jwt-secret: ${LEDGERGUARD_SECURITY_JWT_SECRET}
+  outbox:
+    # Enable once SPRING_KAFKA_BOOTSTRAP_SERVERS and SASL credentials are configured
+    kafka-enabled: ${LEDGERGUARD_OUTBOX_KAFKA_ENABLED:false}
