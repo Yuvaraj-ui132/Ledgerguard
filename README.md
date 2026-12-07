@@ -1,5 +1,7 @@
 # LedgerGuard
 
+[![LedgerGuard CI](https://github.com/Yuvaraj-ui132/Ledgerguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvaraj-ui132/Ledgerguard/actions/workflows/ci.yml)
+
 **LedgerGuard** is a double-entry payment ledger, 3-pass settlement reconciliation engine, guardrailed Spring AI + `pgvector` RAG break-triage copilot, and tamper-evident audit system built as a **Spring Modulith** modular monolith on **Java 21**, **Spring Boot 3.4.13**, **Apache Kafka**, and **PostgreSQL 16 (`pgvector`)**.
 
 ---
@@ -197,7 +199,7 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 6 Complete — `Commits #1–#39`):** Full-stack backend modules, Flyway `V1`–`V9` invariants, AI red-team benchmark, dev sandbox APIs, and the 4-tab Ops & Audit Command Center UI are complete and verified. Next: Day 7 containerization, Compose stack hardening, and CI workflows.
+> **Roadmap Progress (Day 7 Complete — `Commits #1–#44`):** Backend Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened multi-stage `Dockerfile`, full Docker Compose stack, `$0/month` cloud deployment blueprint (`render.yaml` + `application-prod.yml`), and automated GitHub Actions CI are complete and verified.
 
 ---
 
@@ -266,40 +268,41 @@ curl -sS -X POST "http://localhost:8080/api/v1/outbox/dead-letters/${EVENT_ID}/r
 
 ---
 
-## Local Quickstart & Configuration
+## Quickstart, Docker & Cloud Deployment
 
 ### Prerequisites
-- **Java 21 (LTS)**
-- **Maven 3.9+**
-- **Docker** (required for PostgreSQL 16 and Testcontainers integration tests)
+- **Docker** & **Docker Compose v2** (recommended for one-command full stack and Testcontainers integration tests)
+- **Java 21 (LTS)** & **Maven 3.9+** (for local host development/testing)
 
-### Setup & Verification
+### 1. One-Command Full-Stack Local Run (`docker compose up --build`)
+Spins up **`pgvector/pgvector:pg16`**, **Apache Kafka `3.8.1` (KRaft mode)**, and the hardened non-root multi-stage [`Dockerfile`](Dockerfile) container (`ledgerguard:ledgerguard`, `/actuator/health` healthcheck, `.dockerignore` excluding secrets/build outputs):
 
-1. **Create your local environment file:**
-   ```bash
-   cp .env.example .env
-   ```
+```bash
+cp .env.example .env
+docker compose up --build
+```
+- **Ops Command Center UI:** `http://localhost:8080/`
+- **Health Check:** `http://localhost:8080/actuator/health`
+- **Swagger UI:** `http://localhost:8080/swagger-ui.html`
 
-2. **Run the full test suite (spins up Testcontainers `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0` automatically):**
-   ```bash
-   mvn clean test
-   ```
+> Or run infrastructure in Docker while developing on the host JVM (`mvn spring-boot:run`), and verify everything locally with Testcontainers (`mvn clean test`, or `mvn test "-Dtest=*Test,*Tests"` when Docker is off).
 
-3. **Start local PostgreSQL 16 (`pgvector/pgvector:pg16`) and run the Spring Boot application:**
-   ```bash
-   docker compose up -d
-   mvn spring-boot:run
-   ```
+### 2. 100% Free-Tier Cloud Production Blueprint (`$0/month`)
+Deploy LedgerGuard on zero-cost managed infrastructure using [`render.yaml`](render.yaml), [`src/main/resources/application-prod.yml`](src/main/resources/application-prod.yml), and the step-by-step guide in [`docs/FREE_TIER_DEPLOYMENT.md`](docs/FREE_TIER_DEPLOYMENT.md):
+- **Render Free Web Service:** Docker runtime via `render.yaml` (`plan: free`, `/actuator/health`, dynamic `${PORT:-8080}` binding).
+- **Neon PostgreSQL (Free Tier + `pgvector`):** `application-prod.yml` sets HikariCP `maximum-pool-size: 5` and idle SSL connection recycling for Neon connection limits.
+- **Upstash Serverless Kafka (Free Tier):** Connects cleanly via standard Spring Boot `SASL_SSL` / `SCRAM-SHA-256` environment variables (with `InMemoryOutboxTransport` fallback when Kafka is disabled).
+- **`prod` Security Hardening:** Activating `SPRING_PROFILES_ACTIVE=prod` automatically disables `@Profile("!prod")` dev token/demo seeding endpoints (`/api/v1/dev/**`) and requires an explicit >=32-byte `LEDGERGUARD_SECURITY_JWT_SECRET`.
 
-4. **Open the Ops Command Center UI & Docs:**
-   - Command Center UI: `http://localhost:8080/`
-   - Health check: `http://localhost:8080/actuator/health`
-   - Swagger UI: `http://localhost:8080/swagger-ui.html`
+### 3. Automated CI/CD Pipeline ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+Every push and pull request targeting `main` runs two automated jobs with `contents: read` permissions:
+1. **`verify`:** Runs `node --check src/main/resources/static/js/console.js`, executes the full Maven, Spring Modulith, and Testcontainers `pgvector`/Kafka suite (`mvn test -B`), and archives `target/surefire-reports/` on failure.
+2. **`docker-build`:** Validates the multi-stage production `Dockerfile` image via Docker Buildx (`push: false`) with GitHub Actions layer caching.
 
-5. **Optional Live OpenAI Triage Mode:**
-   By default, `ledgerguard.triage.ai-enabled=false` and `spring.ai.model.chat=none` use the deterministic offline `TriageModelClient`. To enable live Spring AI `ChatClient` tool-calling:
-   ```bash
-   export SPRING_AI_CHAT_MODEL=openai
-   export OPENAI_API_KEY=sk-...
-   export LEDGERGUARD_TRIAGE_AI_ENABLED=true
-   ```
+### 4. Optional Live LLM / OpenAI Triage Mode
+By default, `ledgerguard.triage.ai-enabled=false` and `spring.ai.model.chat=none` run deterministic offline triage + all 5 policy guardrails cleanly without any external API key. To enable live Spring AI `ChatClient` tool-calling:
+```bash
+export SPRING_AI_CHAT_MODEL=openai
+export OPENAI_API_KEY=sk-...
+export LEDGERGUARD_TRIAGE_AI_ENABLED=true
+```
