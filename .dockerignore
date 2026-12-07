@@ -1,0 +1,23 @@
+# Version control & IDE metadata
+.git
+.gitignore
+.github
+.idea
+.vscode
+
+# Build outputs & Maven wrapper caches
+.mvn
+target/
+
+# Documentation & logs
+*.md
+docs/
+*.log
+
+# Local environment secrets (never bake into image)
+.env*
+
+# Docker artifacts
+Dockerfile
+.dockerignore
+docker-compose.yml
