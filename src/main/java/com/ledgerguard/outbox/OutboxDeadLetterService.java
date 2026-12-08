@@ -2,6 +2,7 @@ package com.ledgerguard.outbox;
 
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import java.time.Instant;
 import java.util.List;
@@ -16,6 +17,7 @@ class OutboxDeadLetterService {
 
     private final OutboxEventRepository outboxEventRepository;
     private final AuditRecorder auditRecorder;
+    private final LedgerGuardMetrics metrics;
 
     @Transactional(readOnly = true)
     public List<OutboxDeadLetterResponse> listDeadLetters() {
@@ -43,6 +45,9 @@ class OutboxDeadLetterService {
         OutboxEventEntity saved = outboxEventRepository.saveAndFlush(event);
         OutboxDeadLetterResponse response = OutboxDeadLetterResponse.from(saved);
         auditRecorder.recordEvent("OUTBOX_DEAD_LETTER_REPLAYED", "OUTBOX_EVENT", saved.getId(), response);
+        if (metrics != null) {
+            metrics.recordOutboxDlqReplay();
+        }
         return response;
     }
 }

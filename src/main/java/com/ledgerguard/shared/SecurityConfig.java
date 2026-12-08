@@ -52,6 +52,11 @@ public class SecurityConfig {
                             "/actuator/info"
                     ).permitAll();
                     auth.requestMatchers(HttpMethod.GET,
+                            "/actuator/metrics",
+                            "/actuator/metrics/**",
+                            "/actuator/prometheus"
+                    ).hasAnyRole("ADMIN", "AUDITOR");
+                    auth.requestMatchers(HttpMethod.GET,
                             "/v3/api-docs/**",
                             "/swagger-ui/**",
                             "/swagger-ui.html"

@@ -8,6 +8,7 @@ import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
 import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.LedgerGuardMetrics;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -27,6 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Validated
 @RestController
@@ -37,6 +39,7 @@ class IngestionController {
     private final LedgerFacade ledgerFacade;
     private final IdempotentIngestionService idempotentIngestionService;
     private final AuditHelper auditHelper;
+    private final LedgerGuardMetrics metrics;
 
     @PostMapping("/accounts")
     @ResponseStatus(HttpStatus.CREATED)
@@ -68,11 +71,19 @@ class IngestionController {
                         .map(p -> new PostingCommand(p.accountId(), p.direction(), p.amountPaise()))
                         .toList()
         );
-        return idempotentIngestionService.executeIdempotent(
+        AtomicBoolean newlyExecuted = new AtomicBoolean(false);
+        ResponseEntity<JsonNode> response = idempotentIngestionService.executeIdempotent(
                 idempotencyKey,
                 request,
-                () -> ledgerFacade.postJournalEntry(command)
+                () -> {
+                    newlyExecuted.set(true);
+                    return ledgerFacade.postJournalEntry(command);
+                }
         );
+        if (metrics != null) {
+            metrics.recordPaymentCaptured(!newlyExecuted.get());
+        }
+        return response;
     }
 
     @PostMapping("/payments")
@@ -89,11 +100,19 @@ class IngestionController {
                         new PostingCommand(request.sourceAccountId(), PostingDirection.CREDIT, request.amountPaise())
                 )
         );
-        return idempotentIngestionService.executeIdempotent(
+        AtomicBoolean newlyExecuted = new AtomicBoolean(false);
+        ResponseEntity<JsonNode> response = idempotentIngestionService.executeIdempotent(
                 idempotencyKey,
                 request,
-                () -> ledgerFacade.postJournalEntry(command)
+                () -> {
+                    newlyExecuted.set(true);
+                    return ledgerFacade.postJournalEntry(command);
+                }
         );
+        if (metrics != null) {
+            metrics.recordPaymentCaptured(!newlyExecuted.get());
+        }
+        return response;
     }
 
     @PostMapping("/journals/{journalId}/reverse")

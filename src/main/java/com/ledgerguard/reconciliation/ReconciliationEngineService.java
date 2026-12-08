@@ -8,8 +8,9 @@ import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -39,7 +40,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 class ReconciliationEngineService implements ReconciliationFacade {
 
     private static final BigDecimal CONFIDENCE_EXACT = new BigDecimal("1.0000");
@@ -55,6 +55,45 @@ class ReconciliationEngineService implements ReconciliationFacade {
     private final AuditHelper auditHelper;
     private final ObjectMapper objectMapper;
     private final ReconciliationProperties properties;
+    private final LedgerGuardMetrics metrics;
+
+    ReconciliationEngineService(
+            SettlementBatchRepository batchRepository,
+            SettlementItemRepository itemRepository,
+            ReconciliationBreakRepository breakRepository,
+            SettlementCsvParser csvParser,
+            LedgerFacade ledgerFacade,
+            OutboxPublisher outboxPublisher,
+            AuditHelper auditHelper,
+            ObjectMapper objectMapper,
+            ReconciliationProperties properties) {
+        this(batchRepository, itemRepository, breakRepository, csvParser, ledgerFacade,
+                outboxPublisher, auditHelper, objectMapper, properties, null);
+    }
+
+    @Autowired
+    ReconciliationEngineService(
+            SettlementBatchRepository batchRepository,
+            SettlementItemRepository itemRepository,
+            ReconciliationBreakRepository breakRepository,
+            SettlementCsvParser csvParser,
+            LedgerFacade ledgerFacade,
+            OutboxPublisher outboxPublisher,
+            AuditHelper auditHelper,
+            ObjectMapper objectMapper,
+            ReconciliationProperties properties,
+            @Autowired(required = false) LedgerGuardMetrics metrics) {
+        this.batchRepository = batchRepository;
+        this.itemRepository = itemRepository;
+        this.breakRepository = breakRepository;
+        this.csvParser = csvParser;
+        this.ledgerFacade = ledgerFacade;
+        this.outboxPublisher = outboxPublisher;
+        this.auditHelper = auditHelper;
+        this.objectMapper = objectMapper;
+        this.properties = properties;
+        this.metrics = metrics;
+    }
 
     @Override
     @Transactional
@@ -336,6 +375,11 @@ class ReconciliationEngineService implements ReconciliationFacade {
         itemRepository.saveAll(items);
         if (!breaks.isEmpty()) {
             breaks = breakRepository.saveAll(breaks);
+            if (metrics != null) {
+                for (ReconciliationBreakEntity brk : breaks) {
+                    metrics.recordReconciliationBreak(brk.getBreakReason().name());
+                }
+            }
         }
 
         batch.setMatchedExactCount(exactCount);

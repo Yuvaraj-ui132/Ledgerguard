@@ -4,8 +4,9 @@ import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -31,7 +32,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 class LedgerService implements LedgerFacade {
 
     private final AccountRepository accountRepository;
@@ -40,6 +40,36 @@ class LedgerService implements LedgerFacade {
     private final OutboxPublisher outboxPublisher;
     private final AuditRecorder auditRecorder;
     private final AuditHelper auditHelper;
+    private final LedgerGuardMetrics metrics;
+
+    LedgerService(
+            AccountRepository accountRepository,
+            JournalEntryRepository journalEntryRepository,
+            JournalPostingRepository journalPostingRepository,
+            OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
+            AuditHelper auditHelper) {
+        this(accountRepository, journalEntryRepository, journalPostingRepository,
+                outboxPublisher, auditRecorder, auditHelper, null);
+    }
+
+    @Autowired
+    LedgerService(
+            AccountRepository accountRepository,
+            JournalEntryRepository journalEntryRepository,
+            JournalPostingRepository journalPostingRepository,
+            OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
+            AuditHelper auditHelper,
+            @Autowired(required = false) LedgerGuardMetrics metrics) {
+        this.accountRepository = accountRepository;
+        this.journalEntryRepository = journalEntryRepository;
+        this.journalPostingRepository = journalPostingRepository;
+        this.outboxPublisher = outboxPublisher;
+        this.auditRecorder = auditRecorder;
+        this.auditHelper = auditHelper;
+        this.metrics = metrics;
+    }
 
     @Override
     @Transactional
@@ -154,6 +184,9 @@ class LedgerService implements LedgerFacade {
 
         outboxPublisher.enqueue("JOURNAL_ENTRY", savedEntry.getId(), "JournalEntryPosted", result);
         auditRecorder.recordEvent("JOURNAL_ENTRY_POSTED", "JOURNAL_ENTRY", savedEntry.getId(), result);
+        if (metrics != null) {
+            metrics.recordJournalPosted(savedEntry.getEntryType().name());
+        }
         return result;
     }
 
@@ -241,6 +274,9 @@ class LedgerService implements LedgerFacade {
         JournalEntryResponse response = toJournalEntryResponse(savedReversal, savedPostings);
         outboxPublisher.enqueue("JOURNAL_ENTRY", savedReversal.getId(), "JournalEntryReversed", response);
         auditRecorder.recordEvent("JOURNAL_ENTRY_REVERSED", "JOURNAL_ENTRY", savedReversal.getId(), response);
+        if (metrics != null) {
+            metrics.recordJournalPosted(savedReversal.getEntryType().name());
+        }
         return response;
     }
 

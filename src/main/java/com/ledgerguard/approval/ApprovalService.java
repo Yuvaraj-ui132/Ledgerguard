@@ -14,13 +14,14 @@ import com.ledgerguard.reconciliation.ReconciliationFacade;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import com.ledgerguard.triage.BreakMemoryRecorder;
 import com.ledgerguard.triage.BreakTriageProposalView;
 import com.ledgerguard.triage.GuardrailStatus;
 import com.ledgerguard.triage.ProposedAction;
 import com.ledgerguard.triage.TriageFacade;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -33,7 +34,6 @@ import java.util.Locale;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 class ApprovalService implements ApprovalFacade {
 
     private final AdjustmentApprovalRepository approvalRepository;
@@ -44,6 +44,42 @@ class ApprovalService implements ApprovalFacade {
     private final OutboxPublisher outboxPublisher;
     private final AuditRecorder auditRecorder;
     private final AuditHelper auditHelper;
+    private final LedgerGuardMetrics metrics;
+
+    ApprovalService(
+            AdjustmentApprovalRepository approvalRepository,
+            TriageFacade triageFacade,
+            BreakMemoryRecorder breakMemoryRecorder,
+            ReconciliationFacade reconciliationFacade,
+            LedgerFacade ledgerFacade,
+            OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
+            AuditHelper auditHelper) {
+        this(approvalRepository, triageFacade, breakMemoryRecorder, reconciliationFacade,
+                ledgerFacade, outboxPublisher, auditRecorder, auditHelper, null);
+    }
+
+    @Autowired
+    ApprovalService(
+            AdjustmentApprovalRepository approvalRepository,
+            TriageFacade triageFacade,
+            BreakMemoryRecorder breakMemoryRecorder,
+            ReconciliationFacade reconciliationFacade,
+            LedgerFacade ledgerFacade,
+            OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
+            AuditHelper auditHelper,
+            @Autowired(required = false) LedgerGuardMetrics metrics) {
+        this.approvalRepository = approvalRepository;
+        this.triageFacade = triageFacade;
+        this.breakMemoryRecorder = breakMemoryRecorder;
+        this.reconciliationFacade = reconciliationFacade;
+        this.ledgerFacade = ledgerFacade;
+        this.outboxPublisher = outboxPublisher;
+        this.auditRecorder = auditRecorder;
+        this.auditHelper = auditHelper;
+        this.metrics = metrics;
+    }
 
     @Override
     @Transactional
@@ -188,6 +224,9 @@ class ApprovalService implements ApprovalFacade {
                     view
             );
             auditRecorder.recordEvent("APPROVAL_DECIDED", "ADJUSTMENT_APPROVAL", approval.getId(), view);
+            if (metrics != null) {
+                metrics.recordApprovalDecision(decision.name());
+            }
             return view;
         }
 
@@ -200,6 +239,9 @@ class ApprovalService implements ApprovalFacade {
         );
         AdjustmentApprovalView view = toView(approval);
         auditRecorder.recordEvent("APPROVAL_DECIDED", "ADJUSTMENT_APPROVAL", approval.getId(), view);
+        if (metrics != null) {
+            metrics.recordApprovalDecision(decision.name());
+        }
         return view;
     }
 

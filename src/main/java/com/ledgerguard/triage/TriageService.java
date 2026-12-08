@@ -11,6 +11,7 @@ import com.ledgerguard.reconciliation.ReconciliationBreakView;
 import com.ledgerguard.reconciliation.ReconciliationFacade;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -36,6 +37,7 @@ class TriageService implements TriageFacade {
     private final AuditRecorder auditRecorder;
     private final ObjectMapper objectMapper;
     private final AuditHelper auditHelper;
+    private final LedgerGuardMetrics metrics;
 
     @Override
     @Transactional
@@ -116,6 +118,9 @@ class TriageService implements TriageFacade {
 
         BreakTriageProposalView view = toView(saved);
         auditRecorder.recordEvent("BREAK_TRIAGED", "TRIAGE_PROPOSAL", saved.getId(), view);
+        if (metrics != null) {
+            metrics.recordTriageDecision(evaluated.guardrailStatus().name());
+        }
         return view;
     }
 
