@@ -148,7 +148,8 @@ Sequential deterministic matching within a configurable ±72h search window (exc
 | :--- | :--- | :--- | :--- |
 | `GET` | `/`, `/index.html`, `/css/**`, `/js/**` | Public (`permitAll`) | Ops & Audit Command Center web console assets |
 | `GET` | `/actuator/health`, `/actuator/info` | Public (`permitAll`) | Liveness/readiness & app info |
-| `GET` | `/swagger-ui.html`, `/v3/api-docs/**` | Public (`permitAll`) | OpenAPI 3 specification & Swagger UI |
+| `GET` | `/actuator/metrics/**`, `/actuator/prometheus` | `ADMIN`, `AUDITOR` | Micrometer domain counters & Prometheus scrape endpoint |
+| `GET` | `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**` | Public (`permitAll`) | OpenAPI 3 specification & Swagger UI (`bearerAuth` JWT) |
 | `POST` | `/api/v1/dev/token` | Public in `!prod` (`@Profile("!prod")`) | Mint short-lived HS256 dev JWTs for local testing |
 | `POST` | `/api/v1/dev/seed-demo` | Public in `!prod` (`@Profile("!prod")`) | Idempotently seed 4 demo accounts, 3 Razorpay payments, and sample CSV |
 | `POST` | `/api/v1/accounts` | `INGESTION`, `ADMIN` | Create a ledger account (`ASSET`, `LIABILITY`, `REVENUE`, `EXPENSE`, `CLEARING`) |
@@ -195,17 +196,44 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - Lists maker submissions (`GET /api/v1/approvals`) with status filtering and live segregation-of-duties indicators (**`SELF-APPROVAL BLOCKED`** badges when `makerUserId === currentUser`, blocking self-approval via `422`/`403`).
    - Switch to **`Ops Checker`** (`lead.bob`) and click **`Approve & Post`** or **`Reject`** (`POST /api/v1/approvals/{approvalId}/decision`) to atomically post the `ADJUSTMENT` journal, transition the break to `RESOLVED`, and index the precedent into `resolved_break_memories`.
 
-4. **Tab 4 — SHA-256 Audit Chain & Outbox DLQ Replay:**
+4. **Tab 4 — SHA-256 Audit Chain, Micrometer Telemetry & Outbox DLQ Replay:**
+   - **Live Micrometer Domain Telemetry Strip:** Polls `/actuator/metrics/ledgerguard.*` (`Auditor` / `Admin`) to display real-time counts for journals posted, payments processed, breaks detected, AI triage runs, Checker decisions, and DLQ replays (paired with the header **System Health Badge** polling `/actuator/health` and direct **API Docs (Swagger)** link).
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 7 Complete — `Commits #1–#44`):** Backend Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened multi-stage `Dockerfile`, full Docker Compose stack, `$0/month` cloud deployment blueprint (`render.yaml` + `application-prod.yml`), and automated GitHub Actions CI are complete and verified.
+> **Roadmap Progress (Day 8 Complete — `Commits #1–#48`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), and custom Micrometer + Prometheus SRE telemetry are complete and verified.
+
+---
+
+## Interactive API Docs (OpenAPI 3 & Swagger UI)
+
+LedgerGuard publishes an interactive OpenAPI 3 specification (`springdoc-openapi` `2.8.17`) configured in [`OpenApiConfig.java`](src/main/java/com/ledgerguard/shared/OpenApiConfig.java):
+- **Swagger UI:** `GET /swagger-ui.html` (`permitAll`, `operations-sorter: alpha`, linked directly from the Ops Console header bar).
+- **OpenAPI Spec JSON:** `GET /v3/api-docs` (`permitAll`, global `bearerAuth` HTTP Bearer JWT `SecurityScheme` for instant in-browser **Authorize** testing).
+
+---
+
+## Production Observability & SRE Telemetry
+
+Custom Micrometer counters (`LedgerGuardMetrics.java`) instrument every critical financial workflow across modules and expose Prometheus-compatible metrics under `management.metrics.tags.application=ledgerguard`:
+
+| Metric Name | Tag(s) | Instrumented Domain Workflow |
+| :--- | :--- | :--- |
+| `ledgerguard.ledger.journals.posted` | `type` (`PAYMENT`, `ADJUSTMENT`, `REVERSAL`) | Balanced journal entries & contra-entry reversals (`LedgerService`) |
+| `ledgerguard.ingestion.payments` | `outcome` (`created`, `replayed`) | Idempotent payment capture vs duplicate replay suppression (`IngestionController`) |
+| `ledgerguard.reconciliation.breaks` | `reason` (`BreakReason`) | Unmatched settlement breaks persisted by 3-pass matching (`ReconciliationEngineService`) |
+| `ledgerguard.triage.decisions` | `guardrail_status` (`PASSED`, `REQUIRES_SENIOR_APPROVAL`, `BLOCKED_BY_GUARDRAIL`) | Guardrailed AI break triage verdicts (`TriageService`) |
+| `ledgerguard.approvals.decisions` | `decision` (`APPROVE`, `REJECT`) | Four-Eyes Checker sign-off & atomic adjustment posting (`ApprovalService`) |
+| `ledgerguard.outbox.dlq.replays` | — | Admin replay of dead-lettered Kafka outbox events (`OutboxDeadLetterService`) |
+
+- **Security:** `/actuator/health` and `/actuator/info` remain public (`permitAll`), while `/actuator/prometheus` and `/actuator/metrics/**` strictly require **`AUDITOR`** or **`ADMIN`** JWT roles ([`SecurityConfig.java`](src/main/java/com/ledgerguard/shared/SecurityConfig.java)).
+- **UI Telemetry Integration:** The Ops Command Center header features a clickable **Live System Health Badge** (`/actuator/health`), and Tab 4 displays the **Live Micrometer Domain Telemetry** KPI strip.
 
 ---
 
 ## Verified Test Suite & Invariants
 
-LedgerGuard separates fast non-Docker tests (**28 tests across 13 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests"`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
+LedgerGuard separates fast non-Docker tests (**32 tests across 15 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
 
 ### Unit, Controller & Spring Modulith Suites (`*Test`, `*Tests`)
 
@@ -213,6 +241,8 @@ LedgerGuard separates fast non-Docker tests (**28 tests across 13 `*Test`/`*Test
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
 | `SecurityStaticAssetsTest` | 2 | Unauthenticated access permitted for static UI (`/`, `/index.html`, `/css/**`, `/js/**`) while `/api/v1/**` stays strict. |
+| `OpenApiSecurityTest` | 2 | Unauthenticated `GET /v3/api-docs` (`bearerAuth` JWT scheme) and `GET /swagger-ui/index.html` while enforcing `401` on protected endpoints. |
+| `LedgerGuardMetricsTest` | 2 | `SimpleMeterRegistry` counters/tags across all 6 domain metrics and RBAC (`401`/`403` vs `200` for `AUDITOR`/`ADMIN`) on `/actuator/prometheus`. |
 | `DevAuthControllerTest` | 3 | `POST /api/v1/dev/token` JWT claims, TTL clamping, and unknown-role `400` validation. |
 | `DevJwtDtoValidationTest` | 3 | Bean validation bounds on dev token DTOs. |
 | `DevDemoControllerTest` | 1 | `POST /api/v1/dev/seed-demo` delegation and HTTP `200 OK` response contract. |
