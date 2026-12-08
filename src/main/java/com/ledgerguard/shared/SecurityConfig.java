@@ -49,7 +49,9 @@ public class SecurityConfig {
                     auth.requestMatchers(
                             "/actuator/health",
                             "/actuator/health/**",
-                            "/actuator/info",
+                            "/actuator/info"
+                    ).permitAll();
+                    auth.requestMatchers(HttpMethod.GET,
                             "/v3/api-docs/**",
                             "/swagger-ui/**",
                             "/swagger-ui.html"
