@@ -172,6 +172,7 @@ async function switchPersona(username, roles, options = {}) {
     await loadApprovalsQueue();
     await loadAuditEvents();
     await loadOutboxDlq();
+    await loadTelemetryMetrics();
     return true;
   } catch (error) {
     if (!silent) {
@@ -238,7 +239,8 @@ function applyManualJwt() {
     .then(() => loadReconBreaks())
     .then(() => loadApprovalsQueue())
     .then(() => loadAuditEvents())
-    .then(() => loadOutboxDlq());
+    .then(() => loadOutboxDlq())
+    .then(() => loadTelemetryMetrics());
 }
 
 function decodeJwtClaims(token) {
@@ -397,6 +399,7 @@ function switchTab(tabId) {
   if (tabId === 'tab-approvals' && AuthState.token) {
     loadApprovalsQueue();
   } else if (tabId === 'tab-audit' && AuthState.token) {
+    loadTelemetryMetrics();
     loadAuditEvents();
     loadOutboxDlq();
   }
@@ -3025,10 +3028,148 @@ async function copyOutboxId(eventId) {
   showToast('info', 'Outbox Event UUID', eventId);
 }
 
+const TELEMETRY_METRICS_MAP = [
+  { metric: 'ledgerguard.ledger.journals.posted', elementId: 'metric-journals-posted' },
+  { metric: 'ledgerguard.ingestion.payments', elementId: 'metric-payments-processed' },
+  { metric: 'ledgerguard.reconciliation.breaks', elementId: 'metric-breaks-detected' },
+  { metric: 'ledgerguard.triage.decisions', elementId: 'metric-triage-decisions' },
+  { metric: 'ledgerguard.approvals.decisions', elementId: 'metric-approval-decisions' },
+  { metric: 'ledgerguard.outbox.dlq.replays', elementId: 'metric-dlq-replays' },
+];
+
+/**
+ * Queries unauthenticated GET /actuator/health and updates `#actuator-health-badge`.
+ */
+async function refreshSystemHealth() {
+  const badgeEl = document.getElementById('actuator-health-badge');
+  if (!badgeEl) {
+    return null;
+  }
+
+  badgeEl.textContent = 'API: CHECKING';
+  badgeEl.className = 'badge badge-pending-checker mono-code cursor-pointer hover:opacity-90 transition';
+
+  try {
+    const response = await fetch('/actuator/health');
+    if (!response.ok) {
+      badgeEl.textContent = `API: HTTP ${response.status}`;
+      badgeEl.className = 'badge badge-blocked mono-code cursor-pointer hover:opacity-90 transition';
+      return null;
+    }
+    const health = await response.json();
+    const status = String((health && health.status) || 'UNKNOWN').toUpperCase();
+    if (status === 'UP') {
+      badgeEl.textContent = 'API: UP';
+      badgeEl.className = 'badge badge-pass mono-code cursor-pointer hover:opacity-90 transition';
+    } else {
+      badgeEl.textContent = `API: ${status}`;
+      badgeEl.className = 'badge badge-blocked mono-code cursor-pointer hover:opacity-90 transition';
+    }
+    return health;
+  } catch {
+    badgeEl.textContent = 'API: OFFLINE';
+    badgeEl.className = 'badge badge-blocked mono-code cursor-pointer hover:opacity-90 transition';
+    return null;
+  }
+}
+
+function setTelemetryTilesPlaceholder(text) {
+  TELEMETRY_METRICS_MAP.forEach(({ elementId }) => {
+    const el = document.getElementById(elementId);
+    if (el) {
+      el.textContent = text;
+    }
+  });
+}
+
+function extractActuatorMetricCount(metricResponse) {
+  const measurements = Array.isArray(metricResponse && metricResponse.measurements)
+    ? metricResponse.measurements
+    : [];
+  if (measurements.length === 0) {
+    return 0;
+  }
+  const countMeasures = measurements.filter((m) => String(m.statistic || '').toUpperCase() === 'COUNT');
+  const source = countMeasures.length > 0 ? countMeasures : measurements;
+  return source.reduce((acc, m) => acc + Number(m.value || 0), 0);
+}
+
+/**
+ * Fetches custom Micrometer counters from `/actuator/metrics/ledgerguard.*`.
+ * Handles 404 (not incremented yet) as `0`, and 403 cleanly for non-AUDITOR/ADMIN personas.
+ */
+async function loadTelemetryMetrics() {
+  const rbacNoteEl = document.getElementById('telemetry-rbac-note');
+  const refreshBtn = document.getElementById('btn-refresh-telemetry');
+  if (!rbacNoteEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    setTelemetryTilesPlaceholder('—');
+    rbacNoteEl.classList.remove('hidden');
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    let forbidden = false;
+    const results = await Promise.all(
+      TELEMETRY_METRICS_MAP.map(async ({ metric, elementId }) => {
+        try {
+          const data = await apiFetch(`/actuator/metrics/${encodeURIComponent(metric)}`);
+          return { elementId, value: extractActuatorMetricCount(data), status: 200 };
+        } catch (err) {
+          const status = err && err.status;
+          if (status === 404) {
+            return { elementId, value: 0, status: 404 };
+          }
+          if (status === 401 || status === 403) {
+            forbidden = true;
+            return { elementId, value: null, status };
+          }
+          throw err;
+        }
+      }),
+    );
+
+    if (forbidden) {
+      setTelemetryTilesPlaceholder('—');
+      rbacNoteEl.classList.remove('hidden');
+      return null;
+    }
+
+    rbacNoteEl.classList.add('hidden');
+    results.forEach(({ elementId, value }) => {
+      const el = document.getElementById(elementId);
+      if (el) {
+        el.textContent = Number(value || 0).toLocaleString('en-IN');
+      }
+    });
+    return results;
+  } catch (error) {
+    setTelemetryTilesPlaceholder('—');
+    showToast(
+      'error',
+      'Telemetry Load Failed',
+      (error && (error.detail || error.message)) || 'Unable to query /actuator/metrics',
+    );
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
   regenerateReconBatchRef();
+  refreshSystemHealth();
 
   const amountInput = document.getElementById('ingest-amount-paise');
   if (amountInput) {
@@ -3049,6 +3190,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadApprovalsQueue();
     await loadAuditEvents();
     await loadOutboxDlq();
+    await loadTelemetryMetrics();
   } else {
     renderPersonaBar();
     await switchPersona('ops.alice', ['OPS_MAKER'], { silent: true });
