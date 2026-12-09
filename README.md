@@ -18,6 +18,15 @@ LedgerGuard solves these at both the **application boundary** and the **PostgreS
 
 ---
 
+## Documentation & Engineering Deep Dives
+
+- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Spring Modulith 8-module dependency graph, Flyway `V1`–`V9` ownership matrix, and Mermaid lifecycle sequence diagrams.
+- **[`docs/adr/README.md`](docs/adr/README.md)** — 5 Architecture Decision Records (`ADR-0001` through `ADR-0005`) covering `BIGINT` paise + DB triggers, canonical locking + `Idempotency-Key`, `SKIP LOCKED` transactional outbox + DLQ, `pgvector` RAG + deterministic guardrails, and Four-Eyes Maker-Checker + SHA-256 hash chain.
+- **[`docs/DEMO_RUNBOOK.md`](docs/DEMO_RUNBOOK.md)** — 5-minute timed walkthrough of the Ops & Audit Command Center UI and REST APIs.
+- **[`docs/AI_EVAL_SCORECARD.md`](docs/AI_EVAL_SCORECARD.md)** & **[`docs/FREE_TIER_DEPLOYMENT.md`](docs/FREE_TIER_DEPLOYMENT.md)** — 25-case AI guardrail evaluation scorecard and `$0/month` Render + Neon + Upstash deployment runbook.
+
+---
+
 ## Architecture & Spring Modulith Module Map
 
 All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA entities and repositories are package-private; cross-module calls go solely through public facades/SPIs), verified by `ApplicationModules.of(LedgerGuardApplication.class).verify()`.
@@ -201,7 +210,7 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 8 Complete — `Commits #1–#48`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), and custom Micrometer + Prometheus SRE telemetry are complete and verified.
+> **Roadmap Progress (Day 9 Complete — `Commits #1–#52`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, and 5-minute interactive demo runbook are complete and verified.
 
 ---
 
