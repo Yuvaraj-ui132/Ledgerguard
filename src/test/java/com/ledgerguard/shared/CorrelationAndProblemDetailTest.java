@@ -43,7 +43,7 @@ class CorrelationAndProblemDetailTest {
         validator.afterPropertiesSet();
 
         mockMvc = MockMvcBuilders.standaloneSetup(new ProbeController())
-                .setControllerAdvice(new GlobalProblemDetailExceptionHandler())
+                .setControllerAdvice(new GlobalExceptionHandler())
                 .addFilters(new CorrelationIdFilter())
                 .setValidator(validator)
                 .build();
@@ -129,6 +129,22 @@ class CorrelationAndProblemDetailTest {
     }
 
     @Test
+    void rendersRfc9457ProblemDetailForMalformedJson() throws Exception {
+        mockMvc.perform(post("/test/validate")
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "json-trace-400")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{ malformed-json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string(CorrelationIdFilter.CORRELATION_ID_HEADER, "json-trace-400"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.title").value("Malformed JSON Request"))
+                .andExpect(jsonPath("$.detail").isNotEmpty())
+                .andExpect(jsonPath("$.correlationId").value("json-trace-400"))
+                .andExpect(jsonPath("$.timestamp").isNotEmpty());
+    }
+
+    @Test
     void rendersRfc9457ProblemDetailForIllegalArgumentIllegalStateAndUnexpectedErrors() throws Exception {
         mockMvc.perform(get("/test/illegal-arg")
                         .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "arg-trace-400"))
@@ -163,7 +179,7 @@ class CorrelationAndProblemDetailTest {
 
     @Test
     void doesNotSwallowSpringSecurityExceptionsInGenericHandler() {
-        GlobalProblemDetailExceptionHandler handler = new GlobalProblemDetailExceptionHandler();
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
         assertThatThrownBy(() -> handler.handleUnexpected(new AccessDeniedException("denied")))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> handler.handleUnexpected(new BadCredentialsException("bad token")))
