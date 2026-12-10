@@ -84,14 +84,20 @@ class CorrelationAndProblemDetailTest {
 
     @Test
     void replacesMalformedAndOversizedCorrelationIdWithFreshUuid() throws Exception {
+        String malformedHeader = "bad header\r\nX-Injected: true";
         MvcResult malformedResult = mockMvc.perform(get("/test/ok")
-                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "bad header\r\nX-Injected: true"))
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, malformedHeader))
                 .andExpect(status().isOk())
                 .andReturn();
 
         String generatedFromMalformed = malformedResult.getResponse()
                 .getHeader(CorrelationIdFilter.CORRELATION_ID_HEADER);
-        assertThat(generatedFromMalformed).isNotBlank().doesNotContain("bad").doesNotContain("\r");
+        assertThat(generatedFromMalformed)
+                .isNotBlank()
+                .isNotEqualTo(malformedHeader)
+                .doesNotContain(" ")
+                .doesNotContain("\r")
+                .doesNotContain("X-Injected");
         assertThat(UUID.fromString(generatedFromMalformed)).isNotNull();
 
         MvcResult oversizedResult = mockMvc.perform(get("/test/ok")

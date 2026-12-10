@@ -331,8 +331,13 @@ async function apiFetch(url, options = {}) {
     headers,
   });
 
+  const responseCorrelationId = response.headers.get('X-Correlation-Id');
+  if (responseCorrelationId) {
+    updateLastTraceBadge(responseCorrelationId);
+  }
+
   if (!response.ok) {
-    throw await buildApiError(response);
+    throw await buildApiError(response, responseCorrelationId);
   }
 
   if (response.status === 204) {
@@ -345,7 +350,7 @@ async function apiFetch(url, options = {}) {
   return response.text();
 }
 
-async function buildApiError(response) {
+async function buildApiError(response, responseCorrelationId) {
   let problem = null;
   try {
     const contentType = response.headers.get('content-type') || '';
@@ -363,10 +368,16 @@ async function buildApiError(response) {
 
   const title = (problem && problem.title) || response.statusText || `HTTP ${response.status}`;
   const detail = (problem && problem.detail) || `Request failed with status ${response.status}`;
-  const err = new Error(`${title}: ${detail}`);
+  const traceId = (problem && problem.correlationId) || responseCorrelationId || null;
+  if (traceId) {
+    updateLastTraceBadge(traceId);
+  }
+  const traceSuffix = traceId ? ` (Trace: ${traceId.slice(0, 8)})` : '';
+  const err = new Error(`${title}: ${detail}${traceSuffix}`);
   err.status = (problem && problem.status) || response.status;
   err.title = title;
-  err.detail = detail;
+  err.detail = `${detail}${traceSuffix}`;
+  err.correlationId = traceId;
   err.problem = problem;
   return err;
 }
@@ -3037,6 +3048,50 @@ const TELEMETRY_METRICS_MAP = [
   { metric: 'ledgerguard.outbox.dlq.replays', elementId: 'metric-dlq-replays' },
 ];
 
+window.__lastCorrelationId = null;
+
+/**
+ * Updates the header trace pill with the latest X-Correlation-Id returned by the backend.
+ * @param {string|null|undefined} correlationId
+ */
+function updateLastTraceBadge(correlationId) {
+  if (!correlationId || typeof correlationId !== 'string') {
+    return;
+  }
+  const trimmed = correlationId.trim();
+  if (!trimmed) {
+    return;
+  }
+  window.__lastCorrelationId = trimmed;
+  const badgeEl = document.getElementById('last-trace-badge');
+  if (badgeEl) {
+    const shortId = trimmed.length > 8 ? `${trimmed.slice(0, 8)}…` : trimmed;
+    badgeEl.textContent = `Trace: ${shortId}`;
+    badgeEl.title = `Latest X-Correlation-Id: ${trimmed} (click to copy)`;
+  }
+}
+
+/**
+ * Copies the latest X-Correlation-Id to the clipboard and surfaces a confirmation toast.
+ */
+async function copyLastTraceId() {
+  if (!window.__lastCorrelationId) {
+    showToast('info', 'No Trace ID Captured', 'Execute an API action first to capture an X-Correlation-Id.');
+    return;
+  }
+  const traceId = window.__lastCorrelationId;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(traceId);
+      showToast('info', 'Trace ID Copied', `Copied X-Correlation-Id: ${traceId}`);
+    } else {
+      showToast('info', 'Latest Trace ID', `X-Correlation-Id: ${traceId}`);
+    }
+  } catch {
+    showToast('info', 'Latest Trace ID', `X-Correlation-Id: ${traceId}`);
+  }
+}
+
 /**
  * Queries unauthenticated GET /actuator/health and updates `#actuator-health-badge`.
  */
@@ -3051,6 +3106,10 @@ async function refreshSystemHealth() {
 
   try {
     const response = await fetch('/actuator/health');
+    const healthCorrelationId = response.headers.get('X-Correlation-Id');
+    if (healthCorrelationId) {
+      updateLastTraceBadge(healthCorrelationId);
+    }
     if (!response.ok) {
       badgeEl.textContent = `API: HTTP ${response.status}`;
       badgeEl.className = 'badge badge-blocked mono-code cursor-pointer hover:opacity-90 transition';

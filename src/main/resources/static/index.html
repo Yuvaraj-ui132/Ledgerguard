@@ -40,6 +40,9 @@
               <button id="actuator-health-badge" type="button" onclick="refreshSystemHealth()" title="Click to refresh /actuator/health" class="badge badge-pending-checker mono-code cursor-pointer hover:opacity-90 transition">
                 API: CHECKING
               </button>
+              <button id="last-trace-badge" type="button" onclick="copyLastTraceId()" title="Click to copy latest X-Correlation-Id" class="badge bg-slate-800/80 border-slate-700 text-slate-300 mono-code cursor-pointer hover:opacity-90 transition">
+                Trace: &mdash;
+              </button>
             </div>
             <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
               Double-Entry Paise Accounting &bull; 3-Pass Settlement Engine &bull; Guardrailed Spring AI &bull; Four-Eyes Governance
