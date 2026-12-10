@@ -63,7 +63,7 @@ All domain modules enforce strict encapsulation under `com.ledgerguard` (JPA ent
 
 | Module | Visibility & Role | Flyway Migrations |
 | :--- | :--- | :--- |
-| `shared` | `OPEN` kernel: HMAC-SHA256 JWT filter, RBAC `SecurityFilterChain`, RFC 7807 `GlobalExceptionHandler`, `AuditHelper` | — |
+| `shared` | `OPEN` kernel: HMAC-SHA256 JWT filter, RBAC `SecurityFilterChain`, `CorrelationIdFilter`, unified RFC 9457 `GlobalExceptionHandler`, `AuditHelper` | — |
 | `ledger` | Chart of accounts, immutable `POSTED` & `REVERSAL` contra-entry journals, canonical UUID locking, overdraft guard, `TrialBalanceProvider` | `V1`, `V2`, `V6`, `V8` |
 | `ingestion` | Idempotent `/api/v1/accounts`, `/journals`, `/journals/{id}/reverse`, `/payments` with SHA-256 canonical hashing + `FOR UPDATE` key locking | `V1` |
 | `outbox` | `Propagation.MANDATORY` outbox enqueue, `FOR UPDATE SKIP LOCKED` relay (`InMemoryOutboxTransport` / `KafkaOutboxTransport`), idempotent Kafka inbox consumer & Admin DLQ replay API | `V1`, `V7` |
@@ -210,7 +210,7 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 9 Complete — `Commits #1–#52`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, and 5-minute interactive demo runbook are complete and verified.
+> **Roadmap Progress (Day 10 Complete — `Commits #1–#56`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, and `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling are complete and verified.
 
 ---
 
@@ -222,9 +222,11 @@ LedgerGuard publishes an interactive OpenAPI 3 specification (`springdoc-openapi
 
 ---
 
-## Production Observability & SRE Telemetry
+## Production Observability, Tracing & Error Standardization
 
-Custom Micrometer counters (`LedgerGuardMetrics.java`) instrument every critical financial workflow across modules and expose Prometheus-compatible metrics under `management.metrics.tags.application=ledgerguard`:
+- **End-to-End Request Correlation (`CorrelationIdFilter.java`):** Runs at `Ordered.HIGHEST_PRECEDENCE`, validates incoming `X-Correlation-Id` headers (`<= 64` chars matching `^[A-Za-z0-9._:-]+$` to block header injection) or generates a UUID fallback, binds `"correlationId"` into SLF4J `MDC` (always cleared in `finally`), and echoes `X-Correlation-Id` on every response. The Ops Command Center header features a click-to-copy **Trace ID Pill** (`#last-trace-badge`), and `apiFetch(...)` automatically appends `(Trace: <id>)` to error notifications.
+- **Unified RFC 9457 `ProblemDetail` Advice (`GlobalExceptionHandler.java`):** Enriches all `application/problem+json` error responses (validation `fieldErrors` `400`, malformed JSON `400`, invalid parameters `400`, state/idempotency conflicts `409`, business-rule rejections `422`, `401`/`403` security responses, and safe `500` errors without internal stack leakage) with `correlationId` and ISO-8601 `timestamp`.
+- **Custom Micrometer Domain Telemetry (`LedgerGuardMetrics.java`):** Instruments critical financial workflows across modules and exposes Prometheus-compatible metrics under `management.metrics.tags.application=ledgerguard`:
 
 | Metric Name | Tag(s) | Instrumented Domain Workflow |
 | :--- | :--- | :--- |
@@ -242,13 +244,15 @@ Custom Micrometer counters (`LedgerGuardMetrics.java`) instrument every critical
 
 ## Verified Test Suite & Invariants
 
-LedgerGuard separates fast non-Docker tests (**32 tests across 15 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
+LedgerGuard separates fast non-Docker tests (**43 tests across 17 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
 
 ### Unit, Controller & Spring Modulith Suites (`*Test`, `*Tests`)
 
 | Test Class | Tests | Scope Verified |
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
+| `CorrelationAndProblemDetailTest` | 7 | `X-Correlation-Id` UUID generation/echoing, header-injection rejection, MDC cleanup, and RFC 9457 `ProblemDetail` (`correlationId`, `timestamp`, `fieldErrors`, malformed JSON `400`, `409`, safe `500`). |
+| `JwtSecurityBoundaryTest` | 4 | Rejects expired, tampered-signature, and malformed `Bearer` JWTs with `401 Unauthorized` + `correlationId`, and rejects `OPS_MAKER` on `ADMIN`-only `/api/v1/outbox/dead-letters` with `403 Forbidden`. |
 | `SecurityStaticAssetsTest` | 2 | Unauthenticated access permitted for static UI (`/`, `/index.html`, `/css/**`, `/js/**`) while `/api/v1/**` stays strict. |
 | `OpenApiSecurityTest` | 2 | Unauthenticated `GET /v3/api-docs` (`bearerAuth` JWT scheme) and `GET /swagger-ui/index.html` while enforcing `401` on protected endpoints. |
 | `LedgerGuardMetricsTest` | 2 | `SimpleMeterRegistry` counters/tags across all 6 domain metrics and RBAC (`401`/`403` vs `200` for `AUDITOR`/`ADMIN`) on `/actuator/prometheus`. |
