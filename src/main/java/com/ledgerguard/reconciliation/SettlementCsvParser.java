@@ -7,12 +7,16 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 class SettlementCsvParser {
+
+    static final int MAX_BATCH_ROWS = 5_000;
 
     private static final List<String> REQUIRED_HEADERS = List.of(
             "external_reference",
@@ -37,9 +41,15 @@ class SettlementCsvParser {
         if (rows.size() < 2) {
             throw new IllegalArgumentException("Settlement CSV must contain a header row and at least one data row");
         }
+        int dataRowCount = rows.size() - 1;
+        if (dataRowCount > MAX_BATCH_ROWS) {
+            throw new IllegalArgumentException(
+                    "Settlement CSV exceeds maximum allowed rows (" + MAX_BATCH_ROWS + "): " + dataRowCount);
+        }
 
         Map<String, Integer> headerIndex = mapHeaders(rows.get(0));
-        List<SettlementBatchItemInput> items = new ArrayList<>(rows.size() - 1);
+        List<SettlementBatchItemInput> items = new ArrayList<>(dataRowCount);
+        Set<String> seenExternalRefs = new HashSet<>(dataRowCount);
 
         for (int i = 1; i < rows.size(); i++) {
             List<String> cols = rows.get(i);
@@ -49,9 +59,23 @@ class SettlementCsvParser {
             }
 
             String externalRef = requireNonBlank(cols.get(headerIndex.get("external_reference")), "external_reference", rowNum);
+            String normalizedExternalRef = externalRef.toLowerCase(Locale.ROOT);
+            if (!seenExternalRefs.add(normalizedExternalRef)) {
+                throw new IllegalArgumentException(
+                        "CSV row " + rowNum + " duplicate external_reference in batch: " + externalRef);
+            }
+
             long settledAmountPaise = parseLong(cols.get(headerIndex.get("settled_amount_paise")), "settled_amount_paise", rowNum);
+            if (settledAmountPaise <= 0) {
+                throw new IllegalArgumentException(
+                        "CSV row " + rowNum + " settled_amount_paise must be positive: " + settledAmountPaise);
+            }
             String feeRaw = cols.get(headerIndex.get("reported_fee_paise")).trim();
             long reportedFeePaise = feeRaw.isEmpty() ? 0L : parseLong(feeRaw, "reported_fee_paise", rowNum);
+            if (reportedFeePaise < 0) {
+                throw new IllegalArgumentException(
+                        "CSV row " + rowNum + " reported_fee_paise must not be negative: " + reportedFeePaise);
+            }
             String currencyRaw = cols.get(headerIndex.get("currency")).trim();
             String currency = currencyRaw.isEmpty() ? "INR" : currencyRaw.toUpperCase(Locale.ROOT);
             if (currency.length() != 3) {
@@ -76,6 +100,9 @@ class SettlementCsvParser {
         Map<String, Integer> indexMap = new HashMap<>();
         for (int i = 0; i < headerCols.size(); i++) {
             String normalized = headerCols.get(i).trim().toLowerCase(Locale.ROOT);
+            if (indexMap.containsKey(normalized)) {
+                throw new IllegalArgumentException("Duplicate CSV header column: " + normalized);
+            }
             indexMap.put(normalized, i);
         }
         for (String required : REQUIRED_HEADERS) {
@@ -118,6 +145,10 @@ class SettlementCsvParser {
                     field.setLength(0);
                     if (!isBlankRow(currentRow)) {
                         rows.add(currentRow);
+                        if (rows.size() > MAX_BATCH_ROWS + 1) {
+                            throw new IllegalArgumentException(
+                                    "Settlement CSV exceeds maximum allowed rows (" + MAX_BATCH_ROWS + ")");
+                        }
                     }
                     currentRow = new ArrayList<>();
                 } else {
@@ -134,6 +165,10 @@ class SettlementCsvParser {
             currentRow.add(field.toString());
             if (!isBlankRow(currentRow)) {
                 rows.add(currentRow);
+                if (rows.size() > MAX_BATCH_ROWS + 1) {
+                    throw new IllegalArgumentException(
+                            "Settlement CSV exceeds maximum allowed rows (" + MAX_BATCH_ROWS + ")");
+                }
             }
         }
         return rows;
