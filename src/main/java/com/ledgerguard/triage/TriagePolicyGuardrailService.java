@@ -85,6 +85,9 @@ class TriagePolicyGuardrailService {
                 notices.add("Amount " + amountPaise + " paise exceeds senior approval threshold "
                         + HIGH_VALUE_THRESHOLD_PAISE + " paise");
             }
+            if (rawOutput.rationale() == null || rawOutput.rationale().isBlank()) {
+                violations.add("Rationale must not be blank for journal posting proposals");
+            }
         }
 
         GuardrailStatus status;
