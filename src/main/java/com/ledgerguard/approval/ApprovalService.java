@@ -112,11 +112,12 @@ class ApprovalService implements ApprovalFacade {
                 BreakStatus.PENDING_APPROVAL
         );
 
+        String normalizedMakerComment = (makerComment != null && !makerComment.isBlank()) ? makerComment.trim() : null;
         AdjustmentApprovalEntity saved = approvalRepository.save(new AdjustmentApprovalEntity(
                 proposalId,
                 proposal.breakId(),
                 makerUserId.trim(),
-                makerComment,
+                normalizedMakerComment,
                 auditHelper.now()
         ));
         AdjustmentApprovalView view = toView(saved);
@@ -155,12 +156,19 @@ class ApprovalService implements ApprovalFacade {
             throw new BusinessRuleViolationException("Maker and Checker must be distinct operators");
         }
 
+        String normalizedCheckerComment = (checkerComment != null && !checkerComment.isBlank())
+                ? checkerComment.trim()
+                : null;
+        if (decision == ApprovalDecision.REJECT && normalizedCheckerComment == null) {
+            throw new IllegalArgumentException("checkerComment must not be blank when rejecting an approval request");
+        }
+
         BreakTriageProposalView proposal = triageFacade.findProposalById(approval.getProposalId())
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Triage proposal not found: " + approval.getProposalId()));
 
         approval.setCheckerUserId(normalizedChecker);
-        approval.setCheckerComment(checkerComment);
+        approval.setCheckerComment(normalizedCheckerComment);
         approval.setDecidedAt(auditHelper.now());
 
         if (decision == ApprovalDecision.APPROVE) {

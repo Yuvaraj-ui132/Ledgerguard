@@ -67,9 +67,10 @@ class JwtSecurityBoundaryTest {
     @Test
     void rejectsTamperedSignatureJwtWith401Unauthorized() throws Exception {
         String validToken = jwtTokenService.issueToken("ops.alice", List.of("OPS_MAKER"), 3600L);
-        char lastChar = validToken.charAt(validToken.length() - 1);
-        char replacement = lastChar == 'A' ? 'B' : 'A';
-        String tamperedToken = validToken.substring(0, validToken.length() - 1) + replacement;
+        int sigStart = validToken.lastIndexOf('.') + 1;
+        char firstSigChar = validToken.charAt(sigStart);
+        char replacement = firstSigChar == 'A' ? 'B' : 'A';
+        String tamperedToken = validToken.substring(0, sigStart) + replacement + validToken.substring(sigStart + 1);
 
         mockMvc.perform(get("/api/v1/accounts")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tamperedToken)
