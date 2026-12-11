@@ -210,7 +210,7 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 10 Complete — `Commits #1–#56`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, and `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling are complete and verified.
+> **Roadmap Progress (Day 11 Complete — `Commits #1–#60`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling, and exhaustive CSV/AI-guardrail/Maker-Checker boundary hardening are complete and verified.
 
 ---
 
@@ -244,7 +244,7 @@ LedgerGuard publishes an interactive OpenAPI 3 specification (`springdoc-openapi
 
 ## Verified Test Suite & Invariants
 
-LedgerGuard separates fast non-Docker tests (**43 tests across 17 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
+LedgerGuard separates fast non-Docker tests (**59 tests across 20 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
 
 ### Unit, Controller & Spring Modulith Suites (`*Test`, `*Tests`)
 
@@ -253,6 +253,9 @@ LedgerGuard separates fast non-Docker tests (**43 tests across 17 `*Test`/`*Test
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
 | `CorrelationAndProblemDetailTest` | 7 | `X-Correlation-Id` UUID generation/echoing, header-injection rejection, MDC cleanup, and RFC 9457 `ProblemDetail` (`correlationId`, `timestamp`, `fieldErrors`, malformed JSON `400`, `409`, safe `500`). |
 | `JwtSecurityBoundaryTest` | 4 | Rejects expired, tampered-signature, and malformed `Bearer` JWTs with `401 Unauthorized` + `correlationId`, and rejects `OPS_MAKER` on `ADMIN`-only `/api/v1/outbox/dead-letters` with `403 Forbidden`. |
+| `SettlementCsvBoundaryTest` | 6 | Enforces 5,000-row batch cap, duplicate header/in-batch `external_reference` rejection, zero/negative/non-numeric amount `400` RFC 9457 errors, missing columns, and BOM/CRLF CSV parsing. |
+| `TriageGuardrailBoundaryTest` | 5 | Enforces `0.6999` vs `0.7000` confidence floor, `500_000` paise senior approval gate, blank rationale & non-allowlisted account blocking, variance cap, formatted card PII redaction, and prompt-injection containment. |
+| `MakerCheckerBoundaryTest` | 5 | Enforces whitespace/case-normalized Four-Eyes segregation (`422`), non-blank `REJECT` rationale (`400`), terminal-state `409 Conflict`, balanced `ADJUSTMENT` posting + `ledgerguard.approvals.decisions`, and decision RBAC (`401`/`403`). |
 | `SecurityStaticAssetsTest` | 2 | Unauthenticated access permitted for static UI (`/`, `/index.html`, `/css/**`, `/js/**`) while `/api/v1/**` stays strict. |
 | `OpenApiSecurityTest` | 2 | Unauthenticated `GET /v3/api-docs` (`bearerAuth` JWT scheme) and `GET /swagger-ui/index.html` while enforcing `401` on protected endpoints. |
 | `LedgerGuardMetricsTest` | 2 | `SimpleMeterRegistry` counters/tags across all 6 domain metrics and RBAC (`401`/`403` vs `200` for `AUDITOR`/`ADMIN`) on `/actuator/prometheus`. |
