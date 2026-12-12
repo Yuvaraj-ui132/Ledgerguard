@@ -14,11 +14,13 @@ management:
   endpoint:
     health:
       show-details: when_authorized
+      show-components: when_authorized
+      roles: ADMIN,AUDITOR
 
 ledgerguard:
   security:
-    # Require explicit >=32-byte secret in prod (Render generateValue: true supplies 32+ chars)
-    jwt-secret: ${LEDGERGUARD_SECURITY_JWT_SECRET}
+    # Require explicit >=32-byte non-placeholder secret in prod (enforced fail-closed at startup)
+    jwt-secret: ${JWT_SECRET:${LEDGERGUARD_SECURITY_JWT_SECRET:}}
   outbox:
     # Enable once SPRING_KAFKA_BOOTSTRAP_SERVERS and SASL credentials are configured
     kafka-enabled: ${LEDGERGUARD_OUTBOX_KAFKA_ENABLED:false}

@@ -17,6 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -80,6 +82,24 @@ class JwtSecurityBoundaryTest {
                 .andExpect(header().string(CorrelationIdFilter.CORRELATION_ID_HEADER, "sec-tampered-401"))
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.correlationId").value("sec-tampered-401"));
+    }
+
+    @Test
+    void rejectsNoneAlgorithmJwtWith401Unauthorized() throws Exception {
+        String validToken = jwtTokenService.issueToken("ops.alice", List.of("ADMIN"), 3600L);
+        String[] parts = validToken.split("\\.");
+        String noneHeader = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"alg\":\"none\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+        String noneAlgToken = noneHeader + "." + parts[1] + "." + parts[2];
+
+        mockMvc.perform(get("/api/v1/accounts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + noneAlgToken)
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "sec-none-alg-401"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string(CorrelationIdFilter.CORRELATION_ID_HEADER, "sec-none-alg-401"))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").value("sec-none-alg-401"));
     }
 
     @Test

@@ -32,6 +32,8 @@ management:
   endpoint:
     health:
       show-details: when_authorized
+      show-components: when_authorized
+      roles: ADMIN,AUDITOR
 
 ledgerguard:
   security:
