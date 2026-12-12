@@ -7,24 +7,16 @@ services:
     healthCheckPath: /actuator/health
     envVars:
       - key: SPRING_PROFILES_ACTIVE
-        value: prod
-      - key: LEDGERGUARD_SECURITY_JWT_SECRET
-        generateValue: true
+        value: cloud
       - key: SPRING_DATASOURCE_URL
         sync: false
       - key: SPRING_DATASOURCE_USERNAME
         sync: false
       - key: SPRING_DATASOURCE_PASSWORD
         sync: false
-      - key: SPRING_KAFKA_BOOTSTRAP_SERVERS
+      - key: JWT_SECRET
         sync: false
-      - key: SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL
-        value: SASL_SSL
-      - key: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
-        value: SCRAM-SHA-256
-      - key: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
-        sync: false
-      - key: LEDGERGUARD_OUTBOX_KAFKA_ENABLED
-        value: "false"
       - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
         sync: false
