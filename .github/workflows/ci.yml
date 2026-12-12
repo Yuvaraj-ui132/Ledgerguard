@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   verify:
-    name: Build, Static JS & Testcontainers Suite
+    name: Secret Audit, Static JS & Maven Suites
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,8 +31,19 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Secret-Pattern Audit Check
+        run: |
+          if git ls-files -z | xargs -0 grep -En '(sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' ; then
+            echo "ERROR: Potential credential or private key pattern detected in tracked files."
+            exit 1
+          fi
+          echo "Secret-pattern audit passed with zero matches."
+
       - name: Frontend Static JS Check
         run: node --check src/main/resources/static/js/console.js
+
+      - name: Non-Docker Unit, WebMvc & Modulith Suite
+        run: mvn test "-Dtest=*Test,*Tests" -B
 
       - name: Full Maven & Testcontainers Suite
         run: mvn test -B

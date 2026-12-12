@@ -210,7 +210,7 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 12 Complete — `Commits #1–#62` — Production-Ready & Cloud-Deployable):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `application-cloud.yml` & `512 MB` Render + Neon + Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling, and exhaustive CSV/AI-guardrail/Maker-Checker boundary hardening are complete and verified.
+> **Roadmap Progress (`Complete — Commits #1–#64` — Production-Hardened & Open-Source Ready):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + fail-closed `application-cloud.yml` & `512 MB` Render + Neon + Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling, CSV/AI-guardrail/Maker-Checker boundary & E2E regression hardening, and open-source governance (`LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`) are complete and verified.
 
 ---
 
@@ -244,16 +244,17 @@ LedgerGuard publishes an interactive OpenAPI 3 specification (`springdoc-openapi
 
 ## Verified Test Suite & Invariants
 
-LedgerGuard separates fast non-Docker tests (**59 tests across 20 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
+LedgerGuard separates fast non-Docker tests (**62 passing tests across 21 `*Test`/`*Tests` classes**, verified passing with `0` failures and `0` errors via `mvn test "-Dtest=*Test,*Tests" -B`) from full **Testcontainers `*IT` integration suites** (**10 classes** requiring Docker for `pgvector/pgvector:pg16` & `apache/kafka-native:3.8.0`):
 
 ### Unit, Controller & Spring Modulith Suites (`*Test`, `*Tests`)
 
 | Test Class | Tests | Scope Verified |
 | :--- | :---: | :--- |
 | `ModularityTests` | 1 | `ApplicationModules.verify()` enforces zero illegal cross-module dependencies across all 8 modules (`shared`, `ledger`, `ingestion`, `outbox`, `reconciliation`, `triage`, `approval`, `audit`). |
+| `EndToEndLifecycleRegressionTest` | 2 | Non-Docker E2E regression across fail-closed `prod`/`cloud` JWT validation, opt-in CORS & security headers (`nosniff`, `DENY`, `no-referrer`), `Idempotency-Key` SHA-256 capture/replay/`409` drift, Four-Eyes approval/self-approval (`422`)/terminal `409`, and `X-Correlation-Id` echo. |
 | `CorrelationAndProblemDetailTest` | 7 | `X-Correlation-Id` UUID generation/echoing, header-injection rejection, MDC cleanup, and RFC 9457 `ProblemDetail` (`correlationId`, `timestamp`, `fieldErrors`, malformed JSON `400`, `409`, safe `500`). |
 | `JwtSecurityBoundaryTest` | 4 | Rejects expired, tampered-signature, and malformed `Bearer` JWTs with `401 Unauthorized` + `correlationId`, and rejects `OPS_MAKER` on `ADMIN`-only `/api/v1/outbox/dead-letters` with `403 Forbidden`. |
-| `SettlementCsvBoundaryTest` | 6 | Enforces 5,000-row batch cap, duplicate header/in-batch `external_reference` rejection, zero/negative/non-numeric amount `400` RFC 9457 errors, missing columns, and BOM/CRLF CSV parsing. |
+| `SettlementCsvBoundaryTest` | 7 | Enforces 5,000-row batch cap, spreadsheet formula-injection prefix rejection (`=`, `+`, `@`, `\t`, `\r`), duplicate header/in-batch `external_reference` rejection, zero/negative/non-numeric amount `400` RFC 9457 errors, missing columns, and BOM/CRLF CSV parsing. |
 | `TriageGuardrailBoundaryTest` | 5 | Enforces `0.6999` vs `0.7000` confidence floor, `500_000` paise senior approval gate, blank rationale & non-allowlisted account blocking, variance cap, formatted card PII redaction, and prompt-injection containment. |
 | `MakerCheckerBoundaryTest` | 5 | Enforces whitespace/case-normalized Four-Eyes segregation (`422`), non-blank `REJECT` rationale (`400`), terminal-state `409 Conflict`, balanced `ADJUSTMENT` posting + `ledgerguard.approvals.decisions`, and decision RBAC (`401`/`403`). |
 | `SecurityStaticAssetsTest` | 2 | Unauthenticated access permitted for static UI (`/`, `/index.html`, `/css/**`, `/js/**`) while `/api/v1/**` stays strict. |
@@ -338,11 +339,11 @@ Deploy LedgerGuard on zero-cost managed infrastructure using [`render.yaml`](ren
 - **Render Free Web Service (`SPRING_PROFILES_ACTIVE=cloud`):** Docker runtime via `render.yaml` (`plan: free`, `/actuator/health`, dynamic `${PORT:-8080}` binding) tuned for `512 MB` containers (`-Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m` in `Dockerfile`).
 - **Neon PostgreSQL (Free Tier + `pgvector`):** `application-cloud.yml` / `application-prod.yml` configure HikariCP `maximum-pool-size: 5`, `minimum-idle: 1`, and SSL idle connection recycling for Neon connection limits.
 - **PostgreSQL-Only Outbox Fallback & Optional Upstash Kafka:** Setting `KAFKA_ENABLED=false` (default in `cloud`) boots cleanly without a broker using `InMemoryOutboxTransport` while keeping `outbox_events` (`FOR UPDATE SKIP LOCKED` + Admin DLQ replay) intact, or connects to Upstash Serverless Kafka (`SASL_SSL` / `SCRAM-SHA-256`) when enabled.
-- **Cross-Origin Integration & Security (`CORS_ALLOWED_ORIGINS`):** `SecurityConfig` configures allowed CORS origins (`*` default in `cloud`, exposing `X-Correlation-Id`) for cross-origin checkout integration (`Rayspay`), while `SPRING_PROFILES_ACTIVE=prod` disables `@Profile("!prod")` `/api/v1/dev/**` endpoints and requires an explicit >=32-byte `LEDGERGUARD_SECURITY_JWT_SECRET`.
+- **Cross-Origin Integration & Fail-Closed Security (`SecurityConfig`, `JwtTokenService`):** `CORS_ALLOWED_ORIGINS` is opt-in (empty by default in `application-cloud.yml`, exposing `X-Correlation-Id` only for explicitly allowed origins); startup fails closed on blank/short/placeholder JWT secrets in `prod` and `cloud` profiles; HTTP security headers (`nosniff`, `DENY`, `no-referrer`) and `2MB` multipart upload bounds are enforced; and `SPRING_PROFILES_ACTIVE=prod` disables `@Profile("!prod")` `/api/v1/dev/**` endpoints.
 
 ### 3. Automated CI/CD Pipeline ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 Every push and pull request targeting `main` runs two automated jobs with `contents: read` permissions:
-1. **`verify`:** Runs `node --check src/main/resources/static/js/console.js`, executes the full Maven, Spring Modulith, and Testcontainers `pgvector`/Kafka suite (`mvn test -B`), and archives `target/surefire-reports/` on failure.
+1. **`verify`:** Runs a secret-pattern audit check, `node --check src/main/resources/static/js/console.js`, the fast non-Docker test suite (`mvn test "-Dtest=*Test,*Tests" -B`), and the full Maven + Testcontainers `pgvector`/Kafka suite (`mvn test -B`), archiving `target/surefire-reports/` on failure.
 2. **`docker-build`:** Validates the multi-stage production `Dockerfile` image via Docker Buildx (`push: false`) with GitHub Actions layer caching.
 
 ### 4. Optional Live LLM / OpenAI Triage Mode
@@ -352,3 +353,12 @@ export SPRING_AI_CHAT_MODEL=openai
 export OPENAI_API_KEY=sk-...
 export LEDGERGUARD_TRIAGE_AI_ENABLED=true
 ```
+
+---
+
+## Open-Source Governance & CI
+
+- **License:** [`LICENSE`](LICENSE) (MIT License)
+- **Contributor Guide & PR Checklist:** [`CONTRIBUTING.md`](CONTRIBUTING.md) & [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)
+- **Security Disclosure & Threat Model:** [`SECURITY.md`](SECURITY.md)
+- **CI Pipeline:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
