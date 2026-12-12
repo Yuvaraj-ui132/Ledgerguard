@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  * and a ready-to-upload Razorpay reconciliation CSV with exact, fee-deducted, and unmatched items.
  */
 @Service
-@Profile("!prod")
+@Profile({"local", "dev", "test"})
 @RequiredArgsConstructor
 public class DemoDataSeederService {
 

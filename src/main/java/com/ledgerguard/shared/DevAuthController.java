@@ -16,11 +16,11 @@ import java.util.Set;
 
 /**
  * Local development endpoint for minting signed HS256 JWTs without an external IdP.
- * Disabled completely when the {@code prod} Spring profile is active.
+ * Active strictly in {@code local}, {@code dev}, and {@code test} Spring profiles.
  */
 @RestController
 @RequestMapping("/api/v1/dev")
-@Profile("!prod")
+@Profile({"local", "dev", "test"})
 @RequiredArgsConstructor
 class DevAuthController {
 
@@ -32,6 +32,7 @@ class DevAuthController {
             "INGESTION",
             "OPS_MAKER",
             "OPS_CHECKER",
+            "SENIOR_CHECKER",
             "AUDITOR",
             "ADMIN"
     );

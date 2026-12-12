@@ -12,6 +12,8 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -37,6 +39,10 @@ class JournalEntryEntity {
     @Column(name = "entry_type", nullable = false, length = 20)
     private EntryType entryType;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "currency", nullable = false, length = 3)
+    private String currency;
+
     @Setter
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
@@ -61,13 +67,25 @@ class JournalEntryEntity {
             JournalStatus status,
             String createdBy,
             Instant createdAt) {
-        this(referenceId, description, entryType, status, null, null, createdBy, createdAt);
+        this(referenceId, description, entryType, "INR", status, null, null, createdBy, createdAt);
     }
 
     JournalEntryEntity(
             String referenceId,
             String description,
             EntryType entryType,
+            String currency,
+            JournalStatus status,
+            String createdBy,
+            Instant createdAt) {
+        this(referenceId, description, entryType, currency, status, null, null, createdBy, createdAt);
+    }
+
+    JournalEntryEntity(
+            String referenceId,
+            String description,
+            EntryType entryType,
+            String currency,
             JournalStatus status,
             UUID reversedJournalId,
             String reversalReason,
@@ -76,6 +94,7 @@ class JournalEntryEntity {
         this.referenceId = referenceId;
         this.description = description;
         this.entryType = entryType;
+        this.currency = currency;
         this.status = status;
         this.reversedJournalId = reversedJournalId;
         this.reversalReason = reversalReason;

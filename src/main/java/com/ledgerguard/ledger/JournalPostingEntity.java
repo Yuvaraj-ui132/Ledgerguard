@@ -11,6 +11,8 @@ import jakarta.persistence.Table;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -39,6 +41,10 @@ class JournalPostingEntity {
     @Column(name = "amount_paise", nullable = false, updatable = false)
     private long amountPaise;
 
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "currency", nullable = false, updatable = false, length = 3)
+    private String currency;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -48,10 +54,21 @@ class JournalPostingEntity {
             PostingDirection direction,
             long amountPaise,
             Instant createdAt) {
+        this(journalEntryId, accountId, direction, amountPaise, "INR", createdAt);
+    }
+
+    JournalPostingEntity(
+            UUID journalEntryId,
+            UUID accountId,
+            PostingDirection direction,
+            long amountPaise,
+            String currency,
+            Instant createdAt) {
         this.journalEntryId = journalEntryId;
         this.accountId = accountId;
         this.direction = direction;
         this.amountPaise = amountPaise;
+        this.currency = currency;
         this.createdAt = createdAt;
     }
 }

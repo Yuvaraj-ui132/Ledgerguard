@@ -1,0 +1,328 @@
+package com.ledgerguard.ingestion;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.JournalEntryResponse;
+import com.ledgerguard.ledger.LedgerFacade;
+import com.ledgerguard.ledger.PostJournalCommand;
+import com.ledgerguard.ledger.PostedJournalResult;
+import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.BusinessRuleViolationException;
+import com.ledgerguard.shared.CorrelationIdFilter;
+import com.ledgerguard.shared.GlobalExceptionHandler;
+import com.ledgerguard.shared.JwtTokenService;
+import com.ledgerguard.shared.LedgerGuardMetrics;
+import com.ledgerguard.shared.SecurityConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringJUnitWebConfig(classes = IngestionRbacAndDevLockCommit66Test.IngestionTestConfig.class)
+class IngestionRbacAndDevLockCommit66Test {
+
+    @Autowired
+    private WebApplicationContext context;
+
+    @Autowired
+    private JwtTokenService jwtTokenService;
+
+    @Autowired
+    private CorrelationIdFilter correlationIdFilter;
+
+    @Autowired
+    private LedgerFacade ledgerFacade;
+
+    @Autowired
+    private IdempotentIngestionService idempotentIngestionService;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    private MockMvc mockMvc;
+
+    @BeforeEach
+    void setUp() {
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .addFilters(correlationIdFilter)
+                .apply(springSecurity())
+                .build();
+
+        reset(ledgerFacade, idempotentIngestionService);
+        when(idempotentIngestionService.executeIdempotent(anyString(), any(), any()))
+                .thenAnswer(inv -> {
+                    Supplier<?> action = inv.getArgument(2);
+                    return ResponseEntity.status(HttpStatus.CREATED)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(objectMapper.valueToTree(action.get()));
+                });
+    }
+
+    @Test
+    void ingestionRoleRestrictedToPaymentPostingsAndBlockedFromAdjustmentsReversalsAndReversalEndpoint() throws Exception {
+        UUID debitAccountId = UUID.randomUUID();
+        UUID creditAccountId = UUID.randomUUID();
+        UUID journalId = UUID.randomUUID();
+
+        String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+        String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
+        String checkerToken = jwtTokenService.issueToken("lead.bob", List.of("OPS_CHECKER"), 3600L);
+        String seniorToken = jwtTokenService.issueToken("senior.priya", List.of("SENIOR_CHECKER"), 3600L);
+
+        // 1. INGESTION attempting non-PAYMENT entry types -> 403 Forbidden without ledger mutation
+        for (String forbiddenType : List.of("ADJUSTMENT", "REVERSAL", "SETTLEMENT", "FEE")) {
+            mockMvc.perform(post("/api/v1/journals")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                            .header("Idempotency-Key", "ing-forbid-" + forbiddenType)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "referenceId": "FORBID-%s",
+                                      "description": "Unauthorized entry type",
+                                      "entryType": "%s",
+                                      "postings": [
+                                        {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                        {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                      ]
+                                    }
+                                    """.formatted(forbiddenType, forbiddenType, debitAccountId, creditAccountId)))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.status").value(403));
+        }
+        verifyNoInteractions(ledgerFacade);
+
+        // 2. INGESTION calling POST /api/v1/journals/{id}/reverse -> 403 Forbidden
+        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "rev-ing-403")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Service account must not reverse"}
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+        verifyNoInteractions(ledgerFacade);
+
+        // 3. INGESTION posting EntryType.PAYMENT -> 201 Created
+        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
+                journalId, "PAY-OK-1", EntryType.PAYMENT, Instant.now(), List.of()
+        ));
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "pay-ok-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-OK-1",
+                                  "description": "Valid payment",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(debitAccountId, creditAccountId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryType").value("PAYMENT"));
+
+        // 4. Cross-currency domain violation propagates as 422 Unprocessable Entity
+        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class)))
+                .thenThrow(new BusinessRuleViolationException("Cross-currency journal rejected"));
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "pay-curr-422")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-CURR-422",
+                                  "description": "Cross currency test",
+                                  "entryType": "PAYMENT",
+                                  "currency": "USD",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000, "currency": "INR"},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000, "currency": "USD"}
+                                  ]
+                                }
+                                """.formatted(debitAccountId, creditAccountId)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
+        // 5. ADMIN posting EntryType.ADJUSTMENT -> 201 Created
+        reset(ledgerFacade);
+        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
+                journalId, "ADJ-ADMIN-1", EntryType.ADJUSTMENT, Instant.now(), List.of()
+        ));
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header("Idempotency-Key", "adj-admin-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "ADJ-ADMIN-1",
+                                  "description": "Admin adjustment",
+                                  "entryType": "ADJUSTMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(debitAccountId, creditAccountId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryType").value("ADJUSTMENT"));
+
+        // 6. OPS_CHECKER and SENIOR_CHECKER can call /reverse -> 201 Created
+        when(ledgerFacade.reverseJournal(any(UUID.class), anyString(), anyString()))
+                .thenReturn(new JournalEntryResponse(
+                        UUID.randomUUID(), "REV-1", "Reversal", EntryType.REVERSAL,
+                        journalId, "Authorized reversal", Instant.now(), List.of()
+                ));
+
+        for (String authorizedToken : List.of(checkerToken, seniorToken)) {
+            mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + authorizedToken)
+                            .header("Idempotency-Key", "rev-ok-" + UUID.randomUUID())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"reason": "Authorized reversal"}
+                                    """))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.entryType").value("REVERSAL"));
+        }
+        verify(ledgerFacade).postJournalEntry(any(PostJournalCommand.class));
+    }
+
+    @Test
+    void devDemoControllerAndSeederDisabledUnderCloudProdAndUnsetProfiles() {
+        WebApplicationContextRunner runner = new WebApplicationContextRunner()
+                .withUserConfiguration(DemoBeanRegistrationConfig.class);
+
+        for (String[] profiles : new String[][]{{"cloud"}, {"prod"}, {}}) {
+            WebApplicationContextRunner scoped = profiles.length == 0
+                    ? runner
+                    : runner.withPropertyValues("spring.profiles.active=" + String.join(",", profiles));
+            scoped.run(ctx -> {
+                assertThat(ctx).doesNotHaveBean(DevDemoController.class);
+                assertThat(ctx).doesNotHaveBean(DemoDataSeederService.class);
+            });
+        }
+
+        for (String active : new String[]{"local", "dev", "test"}) {
+            runner.withPropertyValues("spring.profiles.active=" + active)
+                    .run(ctx -> {
+                        assertThat(ctx).hasSingleBean(DevDemoController.class);
+                        assertThat(ctx).hasSingleBean(DemoDataSeederService.class);
+                    });
+        }
+    }
+
+    @Configuration
+    @EnableWebMvc
+    @Import({
+            SecurityConfig.class,
+            GlobalExceptionHandler.class,
+            CorrelationIdFilter.class,
+            IngestionController.class
+    })
+    static class IngestionTestConfig {
+
+        @Bean
+        static PropertySourcesPlaceholderConfigurer propertySourcesPlaceholderConfigurer() {
+            return new PropertySourcesPlaceholderConfigurer();
+        }
+
+        @Bean
+        ObjectMapper objectMapper() {
+            return new ObjectMapper()
+                    .registerModule(new JavaTimeModule())
+                    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        }
+
+        @Bean
+        JwtTokenService jwtTokenService(ObjectMapper objectMapper) {
+            return new JwtTokenService(
+                    "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes",
+                    "ledgerguard",
+                    objectMapper
+            );
+        }
+
+        @Bean
+        LedgerFacade ledgerFacade() {
+            return mock(LedgerFacade.class);
+        }
+
+        @Bean
+        IdempotentIngestionService idempotentIngestionService() {
+            return mock(IdempotentIngestionService.class);
+        }
+
+        @Bean
+        AuditHelper auditHelper() {
+            return new AuditHelper();
+        }
+
+        @Bean
+        LedgerGuardMetrics ledgerGuardMetrics() {
+            return new LedgerGuardMetrics(new SimpleMeterRegistry());
+        }
+    }
+
+    @Configuration
+    @Import({DevDemoController.class, DemoDataSeederService.class})
+    static class DemoBeanRegistrationConfig {
+
+        @Bean
+        LedgerFacade ledgerFacade() {
+            return mock(LedgerFacade.class);
+        }
+
+        @Bean
+        IdempotentIngestionService idempotentIngestionService() {
+            return mock(IdempotentIngestionService.class);
+        }
+
+        @Bean
+        IdempotencyKeyRepository idempotencyKeyRepository() {
+            return mock(IdempotencyKeyRepository.class);
+        }
+
+        @Bean
+        AuditHelper auditHelper() {
+            return new AuditHelper();
+        }
+    }
+}

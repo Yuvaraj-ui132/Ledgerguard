@@ -29,6 +29,7 @@ import com.ledgerguard.triage.GuardrailStatus;
 import com.ledgerguard.triage.ProposedAction;
 import com.ledgerguard.triage.TriageFacade;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -38,6 +39,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
@@ -119,6 +124,11 @@ class MakerCheckerBoundaryTest {
                 new AuditHelper(),
                 new LedgerGuardMetrics(meterRegistry)
         );
+    }
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -338,6 +348,153 @@ class MakerCheckerBoundaryTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(jsonPath("$.correlationId").value("apr-term-409"));
+    }
+
+    @Test
+    void standardOpsCheckerCannotApproveRequiresSeniorApprovalProposal() {
+        UUID approvalId = UUID.randomUUID();
+        UUID proposalId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+        UUID debitAccountId = UUID.randomUUID();
+        UUID creditAccountId = UUID.randomUUID();
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        "lead.bob",
+                        "N/A",
+                        List.of(new SimpleGrantedAuthority("ROLE_OPS_CHECKER"))
+                )
+        );
+
+        AdjustmentApprovalEntity pending = pendingApproval(approvalId, proposalId, breakId, "ops.alice");
+        BreakTriageProposalView seniorProposal = seniorApprovalProposal(proposalId, breakId, debitAccountId, creditAccountId);
+
+        when(approvalRepository.findByIdForUpdate(approvalId)).thenReturn(Optional.of(pending));
+        when(triageFacade.findProposalById(proposalId)).thenReturn(Optional.of(seniorProposal));
+
+        assertThatThrownBy(() -> approvalService.decide(
+                approvalId,
+                "lead.bob",
+                ApprovalDecision.APPROVE,
+                "Trying to self-escalate senior threshold"
+        ))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("SENIOR_CHECKER");
+
+        verifyNoInteractions(ledgerFacade, outboxPublisher, auditRecorder, breakMemoryRecorder);
+    }
+
+    @Test
+    void seniorCheckerAndAdminCanApproveRequiresSeniorApprovalProposal() {
+        for (String role : List.of("ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
+            UUID approvalId = UUID.randomUUID();
+            UUID proposalId = UUID.randomUUID();
+            UUID breakId = UUID.randomUUID();
+            UUID debitAccountId = UUID.randomUUID();
+            UUID creditAccountId = UUID.randomUUID();
+            UUID journalEntryId = UUID.randomUUID();
+
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken(
+                            "senior.priya",
+                            "N/A",
+                            List.of(new SimpleGrantedAuthority(role))
+                    )
+            );
+
+            AdjustmentApprovalEntity pending = pendingApproval(approvalId, proposalId, breakId, "ops.alice");
+            BreakTriageProposalView seniorProposal = seniorApprovalProposal(
+                    proposalId, breakId, debitAccountId, creditAccountId);
+
+            when(approvalRepository.findByIdForUpdate(approvalId)).thenReturn(Optional.of(pending));
+            when(triageFacade.findProposalById(proposalId)).thenReturn(Optional.of(seniorProposal));
+            when(ledgerFacade.postJournalEntry(any())).thenReturn(new PostedJournalResult(
+                    journalEntryId, "ADJ-" + breakId, EntryType.ADJUSTMENT, Instant.now(), List.of()
+            ));
+            when(approvalRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+            when(reconciliationFacade.getBreak(breakId)).thenReturn(new ReconciliationBreakView(
+                    breakId, UUID.randomUUID(), UUID.randomUUID(), "RAZORPAY", "RZP_SENIOR_1",
+                    600_000L, 0L, "INR", Instant.now(), "High value fee variance", journalEntryId,
+                    BreakReason.AMOUNT_MISMATCH_BEYOND_TOLERANCE, -600_000L, BreakStatus.RESOLVED,
+                    Instant.now(), Instant.now()
+            ));
+
+            AdjustmentApprovalView result = approvalService.decide(
+                    approvalId,
+                    "senior.priya",
+                    ApprovalDecision.APPROVE,
+                    "Approved by " + role
+            );
+
+            assertThat(result.status()).isEqualTo(ApprovalStatus.APPROVED_AND_POSTED);
+            assertThat(result.postedJournalEntryId()).isEqualTo(journalEntryId);
+        }
+    }
+
+    @Test
+    void webSecurityPermitsSeniorCheckerJwtAndMapsAccessDeniedTo403() throws Exception {
+        UUID approvalId = UUID.randomUUID();
+        String decisionJson = """
+                {
+                  "decision": "APPROVE",
+                  "checkerComment": "Senior verification complete"
+                }
+                """;
+
+        String seniorToken = jwtTokenService.issueToken("senior.priya", List.of("SENIOR_CHECKER"), 3600L);
+        when(webApprovalFacade.decide(approvalId, "senior.priya", ApprovalDecision.APPROVE, "Senior verification complete"))
+                .thenReturn(new AdjustmentApprovalView(
+                        approvalId, UUID.randomUUID(), UUID.randomUUID(),
+                        "ops.alice", "Maker note", "senior.priya", "Senior verification complete",
+                        ApprovalStatus.APPROVED_AND_POSTED, UUID.randomUUID(), Instant.now(), Instant.now()
+                ));
+
+        mockMvc.perform(post("/api/v1/approvals/{id}/decision", approvalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + seniorToken)
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "apr-senior-200")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(decisionJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED_AND_POSTED"));
+
+        String checkerToken = jwtTokenService.issueToken("lead.bob", List.of("OPS_CHECKER"), 3600L);
+        doThrow(new AccessDeniedException("Proposals marked REQUIRES_SENIOR_APPROVAL require SENIOR_CHECKER or ADMIN role"))
+                .when(webApprovalFacade)
+                .decide(approvalId, "lead.bob", ApprovalDecision.APPROVE, "Senior verification complete");
+
+        mockMvc.perform(post("/api/v1/approvals/{id}/decision", approvalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "apr-senior-403")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(decisionJson))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.correlationId").value("apr-senior-403"));
+    }
+
+    private BreakTriageProposalView seniorApprovalProposal(
+            UUID proposalId,
+            UUID breakId,
+            UUID debitAccountId,
+            UUID creditAccountId) {
+        JsonNode emptyEvidence = new ObjectMapper().createObjectNode();
+        return new BreakTriageProposalView(
+                proposalId,
+                breakId,
+                ProposedAction.POST_FEE_ADJUSTMENT,
+                debitAccountId,
+                creditAccountId,
+                600_000L,
+                new BigDecimal("0.9400"),
+                "High value fee variance above senior approval gate",
+                emptyEvidence,
+                GuardrailStatus.REQUIRES_SENIOR_APPROVAL,
+                "Amount exceeds 500000 paise threshold",
+                "mock-triage-v1",
+                "v1",
+                12,
+                Instant.now()
+        );
     }
 
     private AdjustmentApprovalEntity pendingApproval(UUID approvalId, String makerUserId) {

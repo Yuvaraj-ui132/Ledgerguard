@@ -26,6 +26,10 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -178,6 +182,12 @@ class ApprovalService implements ApprovalFacade {
                         "Blocked or non-posting proposal cannot be approved for ledger posting"
                 );
             }
+            if (proposal.guardrailStatus() == GuardrailStatus.REQUIRES_SENIOR_APPROVAL
+                    && !hasSeniorApprovalAuthority()) {
+                throw new AccessDeniedException(
+                        "Proposals marked REQUIRES_SENIOR_APPROVAL require SENIOR_CHECKER or ADMIN role"
+                );
+            }
 
             PostedJournalResult posted = ledgerFacade.postJournalEntry(new PostJournalCommand(
                     "ADJ-" + approval.getBreakId(),
@@ -285,6 +295,16 @@ class ApprovalService implements ApprovalFacade {
         } catch (IllegalArgumentException ex) {
             throw new IllegalArgumentException("Invalid approval status: " + rawStatus);
         }
+    }
+
+    private boolean hasSeniorApprovalAuthority() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(authority -> "ROLE_SENIOR_CHECKER".equals(authority) || "ROLE_ADMIN".equals(authority));
     }
 
     private AdjustmentApprovalView toView(AdjustmentApprovalEntity entity) {

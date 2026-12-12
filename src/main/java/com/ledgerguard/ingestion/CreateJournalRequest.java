@@ -16,12 +16,28 @@ record CreateJournalRequest(
         @NotBlank @Size(max = 128) String referenceId,
         @NotBlank String description,
         @NotNull EntryType entryType,
+        @Size(min = 3, max = 3) String currency,
         @NotEmpty @Valid List<PostingRequest> postings
 ) {
+    CreateJournalRequest(
+            String referenceId,
+            String description,
+            EntryType entryType,
+            List<PostingRequest> postings) {
+        this(referenceId, description, entryType, null, postings);
+    }
+
     record PostingRequest(
             @NotNull UUID accountId,
             @NotNull PostingDirection direction,
-            @NotNull @Positive Long amountPaise
+            @NotNull @Positive Long amountPaise,
+            @Size(min = 3, max = 3) String currency
     ) {
+        PostingRequest(
+                UUID accountId,
+                PostingDirection direction,
+                Long amountPaise) {
+            this(accountId, direction, amountPaise, null);
+        }
     }
 }

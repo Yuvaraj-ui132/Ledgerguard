@@ -23,7 +23,7 @@ class DevDemoControllerTest {
     void delegatesToDemoDataSeederServiceAndReturns200WhenNonProd() throws Exception {
         Profile profile = DevDemoController.class.getAnnotation(Profile.class);
         assertThat(profile).isNotNull();
-        assertThat(List.of(profile.value())).containsExactly("!prod");
+        assertThat(List.of(profile.value())).containsExactlyInAnyOrder("local", "dev", "test");
 
         DemoDataSeederService seederService = mock(DemoDataSeederService.class);
         UUID clearingId = UUID.randomUUID();

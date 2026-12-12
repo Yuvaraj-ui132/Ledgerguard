@@ -407,7 +407,9 @@ class ReconciliationEngineService implements ReconciliationFacade {
             }
             String normRef = normalizeRef(item.getExternalReference());
             JournalEntryView candidate = candidatesByRef.get(normRef);
-            if (candidate == null || claimedJournalIds.contains(candidate.id())) {
+            if (candidate == null
+                    || claimedJournalIds.contains(candidate.id())
+                    || !currencyMatches(item.getCurrency(), candidate.currency())) {
                 continue;
             }
             if (item.getSettledAmountPaise() == candidate.totalAmountPaise()) {
@@ -435,7 +437,9 @@ class ReconciliationEngineService implements ReconciliationFacade {
             }
             String normRef = normalizeRef(item.getExternalReference());
             JournalEntryView candidate = candidatesByRef.get(normRef);
-            if (candidate == null || claimedJournalIds.contains(candidate.id())) {
+            if (candidate == null
+                    || claimedJournalIds.contains(candidate.id())
+                    || !currencyMatches(item.getCurrency(), candidate.currency())) {
                 continue;
             }
             long gross = candidate.totalAmountPaise();
@@ -502,6 +506,9 @@ class ReconciliationEngineService implements ReconciliationFacade {
             if (claimedJournalIds.contains(candidate.id())) {
                 continue;
             }
+            if (!currencyMatches(item.getCurrency(), candidate.currency())) {
+                continue;
+            }
             if (!narrationContainsReference(item.getRawNarration(), candidate.referenceId())) {
                 continue;
             }
@@ -511,7 +518,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
             }
             long gross = candidate.totalAmountPaise();
             long settled = item.getSettledAmountPaise();
-            if (settled == gross || isWithinFeeTolerance(gross, settled)) {
+            if (settled == gross) {
                 return candidate;
             }
         }
@@ -583,19 +590,31 @@ class ReconciliationEngineService implements ReconciliationFacade {
             Map<String, JournalEntryView> candidatesByRef) {
         String normExtRef = normalizeRef(item.getExternalReference());
         JournalEntryView exact = candidatesByRef.get(normExtRef);
-        if (exact != null) {
+        if (exact != null && currencyMatches(item.getCurrency(), exact.currency())) {
             return exact;
         }
-        Optional<JournalEntryView> outsideWindow = ledgerFacade.findEntryByReferenceId(item.getExternalReference());
+        Optional<JournalEntryView> outsideWindow = ledgerFacade.findEntryByReferenceId(item.getExternalReference())
+                .filter(candidate -> currencyMatches(item.getCurrency(), candidate.currency()));
         if (outsideWindow.isPresent()) {
             return outsideWindow.get();
         }
         for (JournalEntryView candidate : candidates) {
-            if (narrationContainsReference(item.getRawNarration(), candidate.referenceId())) {
+            if (currencyMatches(item.getCurrency(), candidate.currency())
+                    && narrationContainsReference(item.getRawNarration(), candidate.referenceId())) {
                 return candidate;
             }
         }
         return null;
+    }
+
+    private boolean currencyMatches(String itemCurrency, String candidateCurrency) {
+        String left = (itemCurrency == null || itemCurrency.isBlank())
+                ? "INR"
+                : itemCurrency.trim().toUpperCase(Locale.ROOT);
+        String right = (candidateCurrency == null || candidateCurrency.isBlank())
+                ? "INR"
+                : candidateCurrency.trim().toUpperCase(Locale.ROOT);
+        return left.equals(right);
     }
 
     private boolean isWithinFeeTolerance(long grossAmountPaise, long settledAmountPaise) {
@@ -614,24 +633,14 @@ class ReconciliationEngineService implements ReconciliationFacade {
         if (rawNarration == null || referenceId == null || referenceId.isBlank()) {
             return false;
         }
-        String upperNarration = rawNarration.toUpperCase(Locale.ROOT);
         String upperRef = referenceId.trim().toUpperCase(Locale.ROOT);
-
-        int idx = 0;
-        while ((idx = upperNarration.indexOf(upperRef, idx)) >= 0) {
-            boolean leftBoundary = idx == 0 || !Character.isLetterOrDigit(upperNarration.charAt(idx - 1));
-            int endIdx = idx + upperRef.length();
-            boolean rightBoundary = endIdx == upperNarration.length()
-                    || !Character.isLetterOrDigit(upperNarration.charAt(endIdx));
-            if (leftBoundary && rightBoundary) {
+        String[] tokens = rawNarration.toUpperCase(Locale.ROOT).split("[^A-Z0-9_-]+");
+        for (String token : tokens) {
+            if (token.equals(upperRef)) {
                 return true;
             }
-            idx += 1;
         }
-
-        String alnumNarration = upperNarration.replaceAll("[^A-Z0-9]", "");
-        String alnumRef = upperRef.replaceAll("[^A-Z0-9]", "");
-        return alnumRef.length() >= 4 && alnumNarration.contains(alnumRef);
+        return false;
     }
 
     private String normalizeRef(String reference) {

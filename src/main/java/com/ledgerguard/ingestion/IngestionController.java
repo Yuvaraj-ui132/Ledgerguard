@@ -15,6 +15,10 @@ import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -62,13 +66,18 @@ class IngestionController {
     ResponseEntity<JsonNode> postJournal(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody CreateJournalRequest request) {
+        if (request.entryType() != EntryType.PAYMENT && !hasAnyRole("ROLE_ADMIN")) {
+            throw new AccessDeniedException(
+                    "Only ADMIN may directly post non-PAYMENT entryType " + request.entryType());
+        }
         PostJournalCommand command = new PostJournalCommand(
                 request.referenceId(),
                 request.description(),
                 request.entryType(),
+                request.currency(),
                 auditHelper.currentActor(),
                 request.postings().stream()
-                        .map(p -> new PostingCommand(p.accountId(), p.direction(), p.amountPaise()))
+                        .map(p -> new PostingCommand(p.accountId(), p.direction(), p.amountPaise(), p.currency()))
                         .toList()
         );
         AtomicBoolean newlyExecuted = new AtomicBoolean(false);
@@ -120,10 +129,30 @@ class IngestionController {
             @PathVariable UUID journalId,
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody ReverseJournalRequest request) {
+        if (!hasAnyRole("ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
+            throw new AccessDeniedException("Only OPS_CHECKER, SENIOR_CHECKER, or ADMIN may reverse journals");
+        }
         return idempotentIngestionService.executeIdempotent(
                 idempotencyKey,
                 Map.of("journalId", journalId, "reason", request.reason().trim()),
                 () -> ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey)
         );
+    }
+
+    private static boolean hasAnyRole(String... expectedRoles) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(authority -> {
+                    for (String expected : expectedRoles) {
+                        if (expected.equals(authority)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
     }
 }

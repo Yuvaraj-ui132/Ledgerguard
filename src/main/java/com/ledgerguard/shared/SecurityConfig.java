@@ -42,7 +42,7 @@ public class SecurityConfig {
             Environment environment,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver exceptionResolver) throws Exception {
         JwtAuthenticationFilter jwtFilter = new JwtAuthenticationFilter(jwtTokenService);
-        boolean allowDevAuth = !environment.acceptsProfiles(Profiles.of("prod"));
+        boolean allowDevAuth = environment.acceptsProfiles(Profiles.of("local | dev | test"));
 
         return http
                 .cors(Customizer.withDefaults())
@@ -84,9 +84,11 @@ public class SecurityConfig {
                     auth.requestMatchers(HttpMethod.POST,
                                     "/api/v1/accounts",
                                     "/api/v1/journals",
-                                    "/api/v1/journals/*/reverse",
                                     "/api/v1/payments"
                             ).hasAnyRole("INGESTION", "ADMIN")
+                            .requestMatchers(HttpMethod.POST,
+                                    "/api/v1/journals/*/reverse"
+                            ).hasAnyRole("OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
                             .requestMatchers(HttpMethod.POST,
                                     "/api/v1/reconciliation/batches/**",
                                     "/api/v1/triage/breaks/**",
@@ -94,16 +96,16 @@ public class SecurityConfig {
                             ).hasAnyRole("OPS_MAKER", "ADMIN")
                             .requestMatchers(HttpMethod.POST,
                                     "/api/v1/approvals/*/decision"
-                            ).hasAnyRole("OPS_CHECKER", "ADMIN")
+                            ).hasAnyRole("OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
                             .requestMatchers(HttpMethod.GET,
                                     "/api/v1/accounts/**",
                                     "/api/v1/journals/**",
                                     "/api/v1/reconciliation/**"
-                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "AUDITOR", "ADMIN", "INGESTION")
+                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "AUDITOR", "ADMIN", "INGESTION")
                             .requestMatchers(HttpMethod.GET,
                                     "/api/v1/approvals/**",
                                     "/api/v1/audit/**"
-                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "AUDITOR", "ADMIN")
+                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "AUDITOR", "ADMIN")
                             .requestMatchers("/api/v1/outbox/**").hasRole("ADMIN")
                             .anyRequest().authenticated();
                 })

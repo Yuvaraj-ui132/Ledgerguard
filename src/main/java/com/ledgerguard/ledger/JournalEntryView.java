@@ -14,6 +14,17 @@ public record JournalEntryView(
         EntryType entryType,
         long totalAmountPaise,
         Instant createdAt,
-        List<PostingSummary> postings
+        List<PostingSummary> postings,
+        String currency
 ) {
+    public JournalEntryView(
+            UUID id,
+            String referenceId,
+            String description,
+            EntryType entryType,
+            long totalAmountPaise,
+            Instant createdAt,
+            List<PostingSummary> postings) {
+        this(id, referenceId, description, entryType, totalAmountPaise, createdAt, postings, "INR");
+    }
 }

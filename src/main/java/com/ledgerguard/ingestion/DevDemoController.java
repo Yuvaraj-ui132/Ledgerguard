@@ -9,11 +9,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Local-development endpoint for idempotently seeding demo accounts, payments, and CSV data.
- * Disabled completely when the {@code prod} Spring profile is active.
+ * Active strictly in {@code local}, {@code dev}, and {@code test} Spring profiles.
  */
 @RestController
 @RequestMapping("/api/v1/dev")
-@Profile("!prod")
+@Profile({"local", "dev", "test"})
 @RequiredArgsConstructor
 class DevDemoController {
 

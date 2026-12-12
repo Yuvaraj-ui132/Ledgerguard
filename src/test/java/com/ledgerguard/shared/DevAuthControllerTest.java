@@ -127,7 +127,7 @@ class DevAuthControllerTest {
     void rejectsUnknownRolesWith400AndIsProfileGatedFromProd() throws Exception {
         Profile profileAnnotation = DevAuthController.class.getAnnotation(Profile.class);
         assertThat(profileAnnotation).isNotNull();
-        assertThat(List.of(profileAnnotation.value())).containsExactly("!prod");
+        assertThat(List.of(profileAnnotation.value())).containsExactlyInAnyOrder("local", "dev", "test");
 
         mockMvc.perform(post("/api/v1/dev/token")
                         .contentType(MediaType.APPLICATION_JSON)

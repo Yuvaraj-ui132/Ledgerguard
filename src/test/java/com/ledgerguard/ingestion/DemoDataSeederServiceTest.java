@@ -60,7 +60,7 @@ class DemoDataSeederServiceTest {
 
         Profile profile = DemoDataSeederService.class.getAnnotation(Profile.class);
         assertThat(profile).isNotNull();
-        assertThat(List.of(profile.value())).containsExactly("!prod");
+        assertThat(List.of(profile.value())).containsExactlyInAnyOrder("local", "dev", "test");
 
         assertThat(response.alreadySeeded()).isFalse();
         assertThat(response.accounts()).containsOnlyKeys(

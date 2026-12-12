@@ -41,7 +41,8 @@ class SpringAiTriageModelClient implements TriageModelClient {
             List<AccountView> accounts,
             JournalEntryView candidateEntry) {
         String accountSummary = accounts.stream()
-                .map(a -> a.id() + " | " + a.code() + " | " + a.name() + " | " + a.accountType())
+                .map(a -> a.id() + " | " + piiRedactor.redact(a.code()) + " | "
+                        + piiRedactor.redact(a.name()) + " | " + a.accountType())
                 .collect(Collectors.joining("\n"));
 
         String userPrompt = """
@@ -61,9 +62,9 @@ class SpringAiTriageModelClient implements TriageModelClient {
                 %s
                 """.formatted(
                 breakView.id(),
-                breakView.sourceProvider(),
+                piiRedactor.redact(breakView.sourceProvider()),
                 breakView.breakReason(),
-                breakView.externalReference(),
+                piiRedactor.redact(breakView.externalReference()),
                 breakView.settledAmountPaise(),
                 breakView.reportedFeePaise(),
                 breakView.variancePaise(),

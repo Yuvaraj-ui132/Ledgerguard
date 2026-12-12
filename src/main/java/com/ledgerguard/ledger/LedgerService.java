@@ -3,6 +3,7 @@ package com.ledgerguard.ledger;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
@@ -153,7 +154,9 @@ class LedgerService implements LedgerFacade {
             throw new ConflictException("Journal entry with referenceId '" + command.referenceId() + "' already exists");
         }
 
-        List<AccountEntity> lockedAccounts = lockAndApplyPostings(command.postings());
+        LockedAccountsResult locked = lockAndApplyPostings(command.postings(), command.currency());
+        List<AccountEntity> lockedAccounts = locked.accounts();
+        String resolvedCurrency = locked.currency();
 
         Instant now = auditHelper.now();
         String actor = (command.createdBy() != null && !command.createdBy().isBlank())
@@ -164,12 +167,14 @@ class LedgerService implements LedgerFacade {
                 command.referenceId().trim(),
                 command.description().trim(),
                 command.entryType(),
+                resolvedCurrency,
                 JournalStatus.POSTED,
                 actor,
                 now
         ));
 
-        List<JournalPostingEntity> savedPostings = persistPostings(savedEntry.getId(), command.postings(), now);
+        List<JournalPostingEntity> savedPostings = persistPostings(
+                savedEntry.getId(), command.postings(), resolvedCurrency, now);
         accountRepository.saveAll(lockedAccounts);
 
         List<PostingSummary> summaries = toPostingSummaries(savedPostings);
@@ -240,15 +245,18 @@ class LedgerService implements LedgerFacade {
             throw new IllegalStateException("Original journal entry has fewer than 2 postings: " + originalJournalId);
         }
 
+        String originalCurrency = normalizeCurrency(originalEntry.getCurrency());
         List<PostingCommand> flippedPostings = originalPostings.stream()
                 .map(p -> new PostingCommand(
                         p.getAccountId(),
                         p.getDirection() == PostingDirection.DEBIT ? PostingDirection.CREDIT : PostingDirection.DEBIT,
-                        p.getAmountPaise()
+                        p.getAmountPaise(),
+                        originalCurrency
                 ))
                 .toList();
 
-        List<AccountEntity> lockedAccounts = lockAndApplyPostings(flippedPostings);
+        LockedAccountsResult locked = lockAndApplyPostings(flippedPostings, originalCurrency);
+        List<AccountEntity> lockedAccounts = locked.accounts();
 
         originalEntry.setStatus(JournalStatus.REVERSED);
         journalEntryRepository.save(originalEntry);
@@ -261,6 +269,7 @@ class LedgerService implements LedgerFacade {
                 reversalReferenceId,
                 reversalDescription,
                 EntryType.REVERSAL,
+                originalCurrency,
                 JournalStatus.POSTED,
                 originalJournalId,
                 normalizedReason,
@@ -268,7 +277,8 @@ class LedgerService implements LedgerFacade {
                 now
         ));
 
-        List<JournalPostingEntity> savedPostings = persistPostings(savedReversal.getId(), flippedPostings, now);
+        List<JournalPostingEntity> savedPostings = persistPostings(
+                savedReversal.getId(), flippedPostings, originalCurrency, now);
         accountRepository.saveAll(lockedAccounts);
 
         JournalEntryResponse response = toJournalEntryResponse(savedReversal, savedPostings);
@@ -361,6 +371,8 @@ class LedgerService implements LedgerFacade {
             throw new IllegalArgumentException("Journal entry must contain at least 2 postings");
         }
 
+        String expectedCurrency = normalizeOptionalCurrency(command.currency());
+
         Set<UUID> seenAccounts = new HashSet<>();
         long debitTotal = 0L;
         long creditTotal = 0L;
@@ -380,6 +392,17 @@ class LedgerService implements LedgerFacade {
             }
             if (!seenAccounts.add(posting.accountId())) {
                 throw new IllegalArgumentException("Duplicate accountId in journal entry: " + posting.accountId());
+            }
+            String postingCurrency = normalizeOptionalCurrency(posting.currency());
+            if (postingCurrency != null) {
+                if (expectedCurrency == null) {
+                    expectedCurrency = postingCurrency;
+                } else if (!expectedCurrency.equals(postingCurrency)) {
+                    throw new BusinessRuleViolationException(
+                            "Cross-currency journal rejected: posting currency " + postingCurrency
+                                    + " does not match journal currency " + expectedCurrency
+                    );
+                }
             }
 
             if (posting.direction() == PostingDirection.DEBIT) {
@@ -414,7 +437,16 @@ class LedgerService implements LedgerFacade {
         return normalized;
     }
 
-    private List<AccountEntity> lockAndApplyPostings(List<PostingCommand> postings) {
+    private String normalizeOptionalCurrency(String currency) {
+        if (currency == null || currency.isBlank()) {
+            return null;
+        }
+        return normalizeCurrency(currency);
+    }
+
+    private LockedAccountsResult lockAndApplyPostings(
+            List<PostingCommand> postings,
+            String requestedJournalCurrency) {
         // Canonical ascending UUID lock order prevents circular wait deadlocks under concurrency.
         List<UUID> sortedAccountIds = postings.stream()
                 .map(PostingCommand::accountId)
@@ -429,6 +461,27 @@ class LedgerService implements LedgerFacade {
         for (UUID requestedId : sortedAccountIds) {
             if (!accountsById.containsKey(requestedId)) {
                 throw new ResourceNotFoundException("Account not found: " + requestedId);
+            }
+        }
+
+        String resolvedCurrency = normalizeOptionalCurrency(requestedJournalCurrency);
+        for (PostingCommand posting : postings) {
+            AccountEntity account = accountsById.get(posting.accountId());
+            String accountCurrency = normalizeCurrency(account.getCurrency());
+            String postingCurrency = normalizeOptionalCurrency(posting.currency());
+            if (postingCurrency != null && !postingCurrency.equals(accountCurrency)) {
+                throw new BusinessRuleViolationException(
+                        "Cross-currency posting rejected: posting currency " + postingCurrency
+                                + " does not match account " + account.getCode() + " currency " + accountCurrency
+                );
+            }
+            if (resolvedCurrency == null) {
+                resolvedCurrency = accountCurrency;
+            } else if (!resolvedCurrency.equals(accountCurrency)) {
+                throw new BusinessRuleViolationException(
+                        "Cross-currency journal rejected: account " + account.getCode()
+                                + " currency " + accountCurrency + " differs from journal currency " + resolvedCurrency
+                );
             }
         }
 
@@ -448,12 +501,16 @@ class LedgerService implements LedgerFacade {
             }
             account.setBalancePaise(updatedBalance);
         }
-        return lockedAccounts;
+        return new LockedAccountsResult(lockedAccounts, resolvedCurrency);
+    }
+
+    private record LockedAccountsResult(List<AccountEntity> accounts, String currency) {
     }
 
     private List<JournalPostingEntity> persistPostings(
             UUID journalEntryId,
             List<PostingCommand> postings,
+            String resolvedCurrency,
             Instant now) {
         List<JournalPostingEntity> entities = new ArrayList<>(postings.size());
         for (PostingCommand cmd : postings) {
@@ -462,6 +519,7 @@ class LedgerService implements LedgerFacade {
                     cmd.accountId(),
                     cmd.direction(),
                     cmd.amountPaise(),
+                    resolvedCurrency,
                     now
             ));
         }
@@ -534,7 +592,8 @@ class LedgerService implements LedgerFacade {
                 entry.getEntryType(),
                 debitTotal,
                 entry.getCreatedAt(),
-                summaries
+                summaries,
+                normalizeCurrency(entry.getCurrency())
         );
     }
 }

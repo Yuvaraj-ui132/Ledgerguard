@@ -242,19 +242,34 @@ class AuditChainTamperIT {
                 .andExpect(jsonPath("$.totalChainEvents").value(6))
                 .andExpect(jsonPath("$.chainIntegrityValid").value(true));
 
-        // 6. Direct SQL tampering without bypass flag is rejected by PostgreSQL trigger
+        // 6. Direct SQL UPDATE and TRUNCATE (even with legacy audit_test_bypass GUC) are rejected by V11 triggers
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "UPDATE audit_chain_events SET actor_id = 'tampered.actor' WHERE sequence_number = 2"
         )).isInstanceOf(DataAccessException.class);
 
-        // 7. Using session bypass in test to tamper historical sequence #2 is caught by /verify-integrity
+        assertThatThrownBy(() -> jdbcTemplate.execute(
+                "TRUNCATE TABLE audit_chain_events"
+        )).isInstanceOf(DataAccessException.class);
+
         TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
-        txTemplate.executeWithoutResult(status -> {
+        assertThatThrownBy(() -> txTemplate.executeWithoutResult(status -> {
             jdbcTemplate.execute("SET LOCAL ledgerguard.audit_test_bypass = 'true'");
-            int updated = jdbcTemplate.update(
+            jdbcTemplate.update(
                     "UPDATE audit_chain_events SET actor_id = 'tampered.actor' WHERE sequence_number = 2"
             );
-            assertThat(updated).isEqualTo(1);
+        })).isInstanceOf(DataAccessException.class);
+
+        // 7. Out-of-band storage corruption at sequence #2 (simulated with explicit DBA trigger disable/enable) is caught by /verify-integrity
+        txTemplate.executeWithoutResult(status -> {
+            jdbcTemplate.execute("ALTER TABLE audit_chain_events DISABLE TRIGGER trg_prevent_audit_chain_mutation");
+            try {
+                int updated = jdbcTemplate.update(
+                        "UPDATE audit_chain_events SET actor_id = 'tampered.actor' WHERE sequence_number = 2"
+                );
+                assertThat(updated).isEqualTo(1);
+            } finally {
+                jdbcTemplate.execute("ALTER TABLE audit_chain_events ENABLE TRIGGER trg_prevent_audit_chain_mutation");
+            }
         });
 
         mockMvc.perform(get("/api/v1/audit/verify-integrity")

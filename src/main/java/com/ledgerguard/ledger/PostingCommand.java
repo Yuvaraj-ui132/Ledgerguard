@@ -8,6 +8,13 @@ import java.util.UUID;
 public record PostingCommand(
         UUID accountId,
         PostingDirection direction,
-        long amountPaise
+        long amountPaise,
+        String currency
 ) {
+    public PostingCommand(
+            UUID accountId,
+            PostingDirection direction,
+            long amountPaise) {
+        this(accountId, direction, amountPaise, null);
+    }
 }
