@@ -210,7 +210,7 @@ LedgerGuard includes a complete, zero-build 4-tab dark-mode web console served d
    - **SHA-256 Tamper-Evident Audit Chain:** Queries `GET /api/v1/audit/events` (`Auditor` / `Ops` / `Admin`) with 1-click copy for 64-char `previousHash` / `recordHash` values and runs live cryptographic chain verification via `GET /api/v1/audit/verify-integrity`.
    - **Outbox Dead-Letter Queue (DLQ) & Admin Replay:** Inspects failed relay envelopes via `GET /api/v1/outbox/dead-letters` (`ADMIN` role required) and triggers audited replay (`POST /api/v1/outbox/dead-letters/{eventId}/replay`) to reset events to `PENDING`.
 
-> **Roadmap Progress (Day 11 Complete — `Commits #1–#60`):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `$0/month` Render/Neon/Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling, and exhaustive CSV/AI-guardrail/Maker-Checker boundary hardening are complete and verified.
+> **Roadmap Progress (Day 12 Complete — `Commits #1–#62` — Production-Ready & Cloud-Deployable):** Spring Modulith core, Flyway `V1`–`V9` invariants, AI red-team benchmark, 4-tab Ops & Audit Command Center UI, hardened Docker/Compose + `application-cloud.yml` & `512 MB` Render + Neon + Upstash blueprint + GitHub Actions CI, OpenAPI 3 / Swagger UI (`bearerAuth`), custom Micrometer + Prometheus SRE telemetry, Architecture Decision Records (`ADR-0001`–`ADR-0005`), end-to-end Mermaid architecture guide, 5-minute interactive demo runbook, `X-Correlation-Id` tracing + unified RFC 9457 `ProblemDetail` error handling, and exhaustive CSV/AI-guardrail/Maker-Checker boundary hardening are complete and verified.
 
 ---
 
@@ -334,11 +334,11 @@ docker compose up --build
 > Or run infrastructure in Docker while developing on the host JVM (`mvn spring-boot:run`), and verify everything locally with Testcontainers (`mvn clean test`, or `mvn test "-Dtest=*Test,*Tests"` when Docker is off).
 
 ### 2. 100% Free-Tier Cloud Production Blueprint (`$0/month`)
-Deploy LedgerGuard on zero-cost managed infrastructure using [`render.yaml`](render.yaml), [`src/main/resources/application-prod.yml`](src/main/resources/application-prod.yml), and the step-by-step guide in [`docs/FREE_TIER_DEPLOYMENT.md`](docs/FREE_TIER_DEPLOYMENT.md):
-- **Render Free Web Service:** Docker runtime via `render.yaml` (`plan: free`, `/actuator/health`, dynamic `${PORT:-8080}` binding).
-- **Neon PostgreSQL (Free Tier + `pgvector`):** `application-prod.yml` sets HikariCP `maximum-pool-size: 5` and idle SSL connection recycling for Neon connection limits.
-- **Upstash Serverless Kafka (Free Tier):** Connects cleanly via standard Spring Boot `SASL_SSL` / `SCRAM-SHA-256` environment variables (with `InMemoryOutboxTransport` fallback when Kafka is disabled).
-- **`prod` Security Hardening:** Activating `SPRING_PROFILES_ACTIVE=prod` automatically disables `@Profile("!prod")` dev token/demo seeding endpoints (`/api/v1/dev/**`) and requires an explicit >=32-byte `LEDGERGUARD_SECURITY_JWT_SECRET`.
+Deploy LedgerGuard on zero-cost managed infrastructure using [`render.yaml`](render.yaml), [`src/main/resources/application-cloud.yml`](src/main/resources/application-cloud.yml), [`src/main/resources/application-prod.yml`](src/main/resources/application-prod.yml), and the step-by-step guide in [`docs/FREE_TIER_DEPLOYMENT.md`](docs/FREE_TIER_DEPLOYMENT.md):
+- **Render Free Web Service (`SPRING_PROFILES_ACTIVE=cloud`):** Docker runtime via `render.yaml` (`plan: free`, `/actuator/health`, dynamic `${PORT:-8080}` binding) tuned for `512 MB` containers (`-Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m` in `Dockerfile`).
+- **Neon PostgreSQL (Free Tier + `pgvector`):** `application-cloud.yml` / `application-prod.yml` configure HikariCP `maximum-pool-size: 5`, `minimum-idle: 1`, and SSL idle connection recycling for Neon connection limits.
+- **PostgreSQL-Only Outbox Fallback & Optional Upstash Kafka:** Setting `KAFKA_ENABLED=false` (default in `cloud`) boots cleanly without a broker using `InMemoryOutboxTransport` while keeping `outbox_events` (`FOR UPDATE SKIP LOCKED` + Admin DLQ replay) intact, or connects to Upstash Serverless Kafka (`SASL_SSL` / `SCRAM-SHA-256`) when enabled.
+- **Cross-Origin Integration & Security (`CORS_ALLOWED_ORIGINS`):** `SecurityConfig` configures allowed CORS origins (`*` default in `cloud`, exposing `X-Correlation-Id`) for cross-origin checkout integration (`Rayspay`), while `SPRING_PROFILES_ACTIVE=prod` disables `@Profile("!prod")` `/api/v1/dev/**` endpoints and requires an explicit >=32-byte `LEDGERGUARD_SECURITY_JWT_SECRET`.
 
 ### 3. Automated CI/CD Pipeline ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 Every push and pull request targeting `main` runs two automated jobs with `contents: read` permissions:
