@@ -24,6 +24,7 @@ COPY --from=builder --chown=ledgerguard:ledgerguard /workspace/target/*.jar /app
 
 USER ledgerguard
 
+ENV SPRING_PROFILES_ACTIVE=cloud
 ENV JAVA_OPTS="-XX:+UseContainerSupport -Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m -Djava.security.egd=file:/dev/./urandom"
 EXPOSE 8080
 

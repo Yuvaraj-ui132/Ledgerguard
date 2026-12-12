@@ -3,6 +3,8 @@ package com.ledgerguard.ingestion;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.ledgerguard.ledger.AccountType;
+import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.JournalEntryResponse;
 import com.ledgerguard.ledger.LedgerFacade;
@@ -41,6 +43,7 @@ import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
@@ -181,11 +184,8 @@ class IngestionRbacAndDevLockCommit66Test {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422));
 
-        // 5. ADMIN posting EntryType.ADJUSTMENT -> 201 Created
+        // 5. Direct ADJUSTMENT posting via /api/v1/journals is blocked even for ADMIN -> 422 (must use Four-Eyes Maker-Checker)
         reset(ledgerFacade);
-        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
-                journalId, "ADJ-ADMIN-1", EntryType.ADJUSTMENT, Instant.now(), List.of()
-        ));
         mockMvc.perform(post("/api/v1/journals")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .header("Idempotency-Key", "adj-admin-1")
@@ -193,7 +193,7 @@ class IngestionRbacAndDevLockCommit66Test {
                         .content("""
                                 {
                                   "referenceId": "ADJ-ADMIN-1",
-                                  "description": "Admin adjustment",
+                                  "description": "Direct adjustment bypass attempt",
                                   "entryType": "ADJUSTMENT",
                                   "postings": [
                                     {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
@@ -201,8 +201,31 @@ class IngestionRbacAndDevLockCommit66Test {
                                   ]
                                 }
                                 """.formatted(debitAccountId, creditAccountId)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+        verifyNoInteractions(ledgerFacade);
+
+        // ADMIN can still post EntryType.FEE directly -> 201 Created
+        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
+                journalId, "FEE-ADMIN-1", EntryType.FEE, Instant.now(), List.of()
+        ));
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header("Idempotency-Key", "fee-admin-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "FEE-ADMIN-1",
+                                  "description": "Admin gateway fee",
+                                  "entryType": "FEE",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(debitAccountId, creditAccountId)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.entryType").value("ADJUSTMENT"));
+                .andExpect(jsonPath("$.entryType").value("FEE"));
 
         // 6. OPS_CHECKER and SENIOR_CHECKER can call /reverse -> 201 Created
         when(ledgerFacade.reverseJournal(any(UUID.class), anyString(), anyString()))
@@ -223,6 +246,53 @@ class IngestionRbacAndDevLockCommit66Test {
                     .andExpect(jsonPath("$.entryType").value("REVERSAL"));
         }
         verify(ledgerFacade).postJournalEntry(any(PostJournalCommand.class));
+    }
+
+    @Test
+    void ingestionRoleCannotCreateAccountsOrOverdraftsWhileMakerCheckerAdminCan() throws Exception {
+        String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+        String makerToken = jwtTokenService.issueToken("ops.alice", List.of("OPS_MAKER"), 3600L);
+        String checkerToken = jwtTokenService.issueToken("lead.bob", List.of("OPS_CHECKER"), 3600L);
+        String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
+
+        // INGESTION trying to mint an overdraft-enabled account -> 403 Forbidden
+        mockMvc.perform(post("/api/v1/accounts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "ROGUE-OD-1",
+                                  "name": "Rogue Overdraft Account",
+                                  "accountType": "ASSET",
+                                  "currency": "INR",
+                                  "allowOverdraft": true
+                                }
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+        verifyNoInteractions(ledgerFacade);
+
+        when(ledgerFacade.createAccount(anyString(), anyString(), any(), anyString(), anyBoolean()))
+                .thenReturn(new AccountView(
+                        UUID.randomUUID(), "OPS-ACC-1", "Ops Managed", AccountType.ASSET, "INR", 0L, false, Instant.now()
+                ));
+
+        for (String authorizedToken : List.of(makerToken, checkerToken, adminToken)) {
+            mockMvc.perform(post("/api/v1/accounts")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + authorizedToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "code": "OPS-ACC-1",
+                                      "name": "Ops Managed",
+                                      "accountType": "ASSET",
+                                      "currency": "INR",
+                                      "allowOverdraft": false
+                                    }
+                                    """))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.code").value("OPS-ACC-1"));
+        }
     }
 
     @Test

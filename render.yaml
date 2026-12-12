@@ -16,6 +16,8 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
+      - key: AUDIT_HMAC_SECRET
+        generateValue: true
       - key: GEMINI_API_KEY
         sync: false
       - key: CORS_ALLOWED_ORIGINS

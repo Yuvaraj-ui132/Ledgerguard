@@ -38,7 +38,8 @@ management:
 ledgerguard:
   security:
     jwt-secret: ${JWT_SECRET:${LEDGERGUARD_SECURITY_JWT_SECRET:${LEDGERGUARD_JWT_SECRET:}}}
-    audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:${ledgerguard.security.jwt-secret}}}
+    audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:}}
+    dev-auth-enabled: false
     api-rate-limit-per-minute: ${LEDGERGUARD_API_RATE_LIMIT_PER_MINUTE:300}
     cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:}
   outbox:

@@ -4,9 +4,12 @@ import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.BusinessRuleViolationException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
@@ -49,6 +52,11 @@ class LedgerCurrencyBoundaryTest {
                 auditRecorder,
                 new AuditHelper()
         );
+    }
+
+    @AfterEach
+    void clearContext() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -207,6 +215,35 @@ class LedgerCurrencyBoundaryTest {
         Optional<JournalEntryView> revView = ledgerService.findEntryByReferenceId("REV-rev-usd-1");
         assertThat(revView).isPresent();
         assertThat(revView.get().currency()).isEqualTo("USD");
+    }
+
+    @Test
+    void rejectsSelfReversalBySameActorIncludingCaseWhitespaceVariants() {
+        UUID originalId = UUID.randomUUID();
+        JournalEntryEntity storedOriginal = new JournalEntryEntity(
+                "PAY-SELF-1",
+                "Self reversal attempt",
+                EntryType.PAYMENT,
+                "INR",
+                JournalStatus.POSTED,
+                "lead.bob",
+                Instant.now()
+        );
+        ReflectionTestUtils.setField(storedOriginal, "id", originalId);
+
+        when(journalEntryRepository.findByReferenceIdIgnoreCase("REV-rev-self-1")).thenReturn(Optional.empty());
+        when(journalEntryRepository.findByIdForUpdate(originalId)).thenReturn(Optional.of(storedOriginal));
+        when(journalEntryRepository.existsByReversedJournalId(originalId)).thenReturn(false);
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(" LEAD.BOB ", "N/A", List.of())
+        );
+
+        assertThatThrownBy(() -> ledgerService.reverseJournal(originalId, "Unilateral reversal", "rev-self-1"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Two-person separation");
+
+        verifyNoInteractions(journalPostingRepository, outboxPublisher, auditRecorder);
     }
 
     private AccountEntity account(String code, AccountType type, String currency) {

@@ -2,6 +2,7 @@ package com.ledgerguard.shared;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,6 +22,7 @@ import java.util.Set;
 @RestController
 @RequestMapping("/api/v1/dev")
 @Profile({"local", "dev", "test"})
+@ConditionalOnProperty(name = "ledgerguard.security.dev-auth-enabled", havingValue = "true")
 @RequiredArgsConstructor
 class DevAuthController {
 

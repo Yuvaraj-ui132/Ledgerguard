@@ -65,9 +65,10 @@ springdoc:
 
 ledgerguard:
   security:
-    jwt-secret: ${LEDGERGUARD_JWT_SECRET:ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes}
+    jwt-secret: ${LEDGERGUARD_JWT_SECRET:}
     jwt-issuer: ${LEDGERGUARD_JWT_ISSUER:ledgerguard}
-    audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:${ledgerguard.security.jwt-secret}}}
+    audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:}}
+    dev-auth-enabled: ${LEDGERGUARD_DEV_AUTH_ENABLED:false}
     api-rate-limit-per-minute: ${LEDGERGUARD_API_RATE_LIMIT_PER_MINUTE:300}
   outbox:
     enabled: true

@@ -93,9 +93,9 @@ class AuditChainTamperIT {
                         .header("Authorization", TestJwtFactory.expiredBearer("sec.auditor", "AUDITOR")))
                 .andExpect(status().isUnauthorized());
 
-        // 2. RBAC blocks unauthorized roles -> 403 Forbidden
+        // 2. RBAC blocks unauthorized roles -> 403 Forbidden (INGESTION cannot create accounts)
         mockMvc.perform(post("/api/v1/accounts")
-                        .header("Authorization", makerBearer)
+                        .header("Authorization", ingestionBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -124,7 +124,7 @@ class AuditChainTamperIT {
 
         // 3. Seed real ledger, reconciliation, and triage events via authorized paths
         mockMvc.perform(post("/api/v1/accounts")
-                        .header("Authorization", ingestionBearer)
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {

@@ -19,8 +19,10 @@ management:
 
 ledgerguard:
   security:
-    # Require explicit >=32-byte non-placeholder secret in prod (enforced fail-closed at startup)
+    # Require explicit >=32-byte distinct non-placeholder secrets in prod (enforced fail-closed at startup)
     jwt-secret: ${JWT_SECRET:${LEDGERGUARD_SECURITY_JWT_SECRET:}}
+    audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:}}
+    dev-auth-enabled: false
   outbox:
     # Enable once SPRING_KAFKA_BOOTSTRAP_SERVERS and SASL credentials are configured
     kafka-enabled: ${LEDGERGUARD_OUTBOX_KAFKA_ENABLED:false}

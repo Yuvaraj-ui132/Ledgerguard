@@ -239,6 +239,16 @@ class LedgerService implements LedgerFacade {
             throw new ConflictException("Journal entry is already reversed: " + originalJournalId);
         }
 
+        String actor = auditHelper.currentActor();
+        String normalizedActor = actor.trim();
+        String originalCreator = originalEntry.getCreatedBy() == null ? "" : originalEntry.getCreatedBy().trim();
+        if (!originalCreator.isEmpty() && normalizedActor.equalsIgnoreCase(originalCreator)) {
+            throw new BusinessRuleViolationException(
+                    "Two-person separation violation: actor '" + normalizedActor
+                            + "' cannot reverse journal entry created by the same actor"
+            );
+        }
+
         List<JournalPostingEntity> originalPostings =
                 journalPostingRepository.findByJournalEntryIdIn(List.of(originalJournalId));
         if (originalPostings.size() < 2) {
@@ -262,7 +272,6 @@ class LedgerService implements LedgerFacade {
         journalEntryRepository.save(originalEntry);
 
         Instant now = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
-        String actor = auditHelper.currentActor();
         String reversalDescription = "Reversal of " + originalEntry.getReferenceId() + ": " + normalizedReason;
 
         JournalEntryEntity savedReversal = journalEntryRepository.save(new JournalEntryEntity(

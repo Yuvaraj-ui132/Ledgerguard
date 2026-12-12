@@ -54,7 +54,8 @@ public class SecurityConfig {
                 apiRateLimitPerMinute,
                 objectMapperProvider.getIfAvailable(ObjectMapper::new)
         );
-        boolean allowDevAuth = environment.acceptsProfiles(Profiles.of("local | dev | test"));
+        boolean allowDevAuth = environment.acceptsProfiles(Profiles.of("local | dev | test"))
+                && environment.getProperty("ledgerguard.security.dev-auth-enabled", Boolean.class, Boolean.FALSE);
 
         return http
                 .cors(Customizer.withDefaults())
@@ -64,6 +65,10 @@ public class SecurityConfig {
                         .frameOptions(HeadersConfigurer.FrameOptionsConfig::deny)
                         .referrerPolicy(referrer -> referrer
                                 .policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
+                        .contentSecurityPolicy(csp -> csp.policyDirectives(
+                                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                                        + "img-src 'self' data:; connect-src 'self'; "
+                                        + "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"))
                 )
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> {
@@ -94,7 +99,9 @@ public class SecurityConfig {
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/dev/**").permitAll();
                     }
                     auth.requestMatchers(HttpMethod.POST,
-                                    "/api/v1/accounts",
+                                    "/api/v1/accounts"
+                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "ADMIN")
+                            .requestMatchers(HttpMethod.POST,
                                     "/api/v1/journals",
                                     "/api/v1/payments"
                             ).hasAnyRole("INGESTION", "ADMIN")

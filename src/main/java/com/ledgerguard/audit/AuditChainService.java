@@ -46,7 +46,11 @@ class AuditChainService implements AuditRecorder, AuditFacade {
             "ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes";
     private static final Set<String> KNOWN_PLACEHOLDER_SECRETS = Set.of(
             DEFAULT_DEV_AUDIT_SECRET,
+            "ledgerguard-local-jwt-hmac-sha256-secret-key-min-32-bytes",
+            "ledgerguard-local-audit-hmac-sha256-secret-key-min-32-bytes",
+            "ledgerguard-dev-audit-hmac-sha256-secret-key-min-32-bytes",
             "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes",
+            "ledgerguard-test-audit-hmac-sha256-secret-key-at-least-32-bytes",
             "replace-with-at-least-32-char-base64-or-hex-secret",
             "changeme",
             "secret",
@@ -78,7 +82,19 @@ class AuditChainService implements AuditRecorder, AuditFacade {
             ObjectMapper objectMapper,
             AuditHelper auditHelper,
             String auditHmacSecret) {
-        this(repository, trialBalanceProvider, jdbcTemplate, objectMapper, auditHelper, auditHmacSecret, null);
+        this(repository, trialBalanceProvider, jdbcTemplate, objectMapper, auditHelper, auditHmacSecret, "", null);
+    }
+
+    AuditChainService(
+            AuditChainEventRepository repository,
+            TrialBalanceProvider trialBalanceProvider,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            AuditHelper auditHelper,
+            String auditHmacSecret,
+            Environment environment) {
+        this(repository, trialBalanceProvider, jdbcTemplate, objectMapper, auditHelper,
+                auditHmacSecret, "", environment);
     }
 
     @Autowired
@@ -88,9 +104,10 @@ class AuditChainService implements AuditRecorder, AuditFacade {
             JdbcTemplate jdbcTemplate,
             ObjectMapper objectMapper,
             AuditHelper auditHelper,
-            @Value("${ledgerguard.security.audit-hmac-secret:${ledgerguard.security.jwt-secret:ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes}}") String auditHmacSecret,
+            @Value("${ledgerguard.security.audit-hmac-secret:}") String auditHmacSecret,
+            @Value("${ledgerguard.security.jwt-secret:}") String jwtSecret,
             @Autowired(required = false) Environment environment) {
-        validateHmacSecret(auditHmacSecret, environment);
+        validateHmacSecret(auditHmacSecret, jwtSecret, environment);
         this.repository = repository;
         this.trialBalanceProvider = trialBalanceProvider;
         this.jdbcTemplate = jdbcTemplate;
@@ -99,17 +116,23 @@ class AuditChainService implements AuditRecorder, AuditFacade {
         this.hmacKeyBytes = auditHmacSecret.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static void validateHmacSecret(String auditHmacSecret, Environment environment) {
-        boolean strictProfile = environment != null && environment.acceptsProfiles(Profiles.of("prod | cloud"));
-        String trimmed = auditHmacSecret == null ? "" : auditHmacSecret.trim();
+    private static void validateHmacSecret(String auditHmacSecret, String jwtSecret, Environment environment) {
+        boolean strictProfile = environment != null
+                && !environment.acceptsProfiles(Profiles.of("local | dev | test"));
+        String trimmedAudit = auditHmacSecret == null ? "" : auditHmacSecret.trim();
+        String trimmedJwt = jwtSecret == null ? "" : jwtSecret.trim();
         if (strictProfile) {
-            if (trimmed.isEmpty() || trimmed.getBytes(StandardCharsets.UTF_8).length < 32) {
+            if (trimmedAudit.isEmpty() || trimmedAudit.getBytes(StandardCharsets.UTF_8).length < 32) {
                 throw new IllegalStateException(
-                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must be at least 32 bytes in prod/cloud profiles");
+                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must be at least 32 bytes when local/dev/test profile is not active");
             }
-            if (KNOWN_PLACEHOLDER_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT))) {
+            if (KNOWN_PLACEHOLDER_SECRETS.contains(trimmedAudit.toLowerCase(Locale.ROOT))) {
                 throw new IllegalStateException(
-                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must not use a dev/placeholder secret in prod/cloud profiles");
+                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must not use a dev/placeholder secret when local/dev/test profile is not active");
+            }
+            if (!trimmedJwt.isEmpty() && trimmedAudit.equals(trimmedJwt)) {
+                throw new IllegalStateException(
+                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must be distinct from ledgerguard.security.jwt-secret");
             }
         }
         if (auditHmacSecret == null || auditHmacSecret.getBytes(StandardCharsets.UTF_8).length < 32) {

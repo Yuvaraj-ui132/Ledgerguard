@@ -1,0 +1,7 @@
+# Development profile with distinct non-prod dev secrets.
+# Dev token minting remains disabled unless LEDGERGUARD_DEV_AUTH_ENABLED=true is explicitly set.
+ledgerguard:
+  security:
+    jwt-secret: ${LEDGERGUARD_JWT_SECRET:ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes}
+    audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:ledgerguard-dev-audit-hmac-sha256-secret-key-min-32-bytes}}
+    dev-auth-enabled: ${LEDGERGUARD_DEV_AUTH_ENABLED:false}

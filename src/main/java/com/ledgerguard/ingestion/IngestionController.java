@@ -8,6 +8,7 @@ import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
 import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.LedgerGuardMetrics;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -48,6 +49,10 @@ class IngestionController {
     @PostMapping("/accounts")
     @ResponseStatus(HttpStatus.CREATED)
     AccountView createAccount(@Valid @RequestBody CreateAccountRequest request) {
+        if (!hasAnyRole("ROLE_OPS_MAKER", "ROLE_OPS_CHECKER", "ROLE_ADMIN")) {
+            throw new AccessDeniedException(
+                    "Only OPS_MAKER, OPS_CHECKER, or ADMIN may create ledger accounts");
+        }
         return ledgerFacade.createAccount(
                 request.code(),
                 request.name(),
@@ -69,6 +74,10 @@ class IngestionController {
         if (request.entryType() != EntryType.PAYMENT && !hasAnyRole("ROLE_ADMIN")) {
             throw new AccessDeniedException(
                     "Only ADMIN may directly post non-PAYMENT entryType " + request.entryType());
+        }
+        if (request.entryType() == EntryType.ADJUSTMENT) {
+            throw new BusinessRuleViolationException(
+                    "Direct ADJUSTMENT posting via /api/v1/journals is blocked; adjustments require Four-Eyes Maker-Checker /api/v1/approvals");
         }
         PostJournalCommand command = new PostJournalCommand(
                 request.referenceId(),

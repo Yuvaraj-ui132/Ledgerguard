@@ -754,7 +754,7 @@ async function loadAccounts() {
           <td class="px-3 py-2.5 whitespace-nowrap">
             <div class="inline-flex items-center gap-1.5">
               <span class="mono-code text-[11px] text-slate-400" title="${escapeHtml(uuid)}">${escapeHtml(shortUuid)}</span>
-              <button type="button" onclick="copyAccountUuid('${escapeHtml(uuid)}', '${escapeHtml(acc.code)}')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full account UUID">
+              <button type="button" data-action="copy-account-uuid" data-uuid="${escapeHtml(uuid)}" data-code="${escapeHtml(acc.code)}" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full account UUID">
                 Copy
               </button>
             </div>
@@ -1216,7 +1216,7 @@ async function loadJournals() {
           </td>
           <td class="px-3 py-2.5 whitespace-nowrap">${statusHtml}</td>
           <td class="px-3 py-2.5 text-right whitespace-nowrap">
-            <button type="button" onclick="openReversalModal('${escapeHtml(journal.id)}', '${escapeHtml(journal.referenceId)}')" ${disableReverse ? 'disabled' : ''} title="${escapeHtml(disabledTitle)}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-950/40 text-[11px] font-medium text-rose-200 transition">
+            <button type="button" data-action="open-reversal-modal" data-journal-id="${escapeHtml(journal.id)}" data-reference-id="${escapeHtml(journal.referenceId)}" ${disableReverse ? 'disabled' : ''} title="${escapeHtml(disabledTitle)}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-950/40 text-[11px] font-medium text-rose-200 transition">
               Reverse
             </button>
           </td>
@@ -1670,7 +1670,7 @@ function renderReconBatchesTable() {
           </span>
         </td>
         <td class="px-2.5 py-2 text-right whitespace-nowrap">
-          <button type="button" onclick="selectReconBatch('${escapeHtml(batchId)}')" class="px-2 py-1 rounded border text-[10px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300'}">
+          <button type="button" data-action="select-recon-batch" data-batch-id="${escapeHtml(batchId)}" class="px-2 py-1 rounded border text-[10px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-300'}">
             ${isSelected ? 'Selected' : 'Select Batch'}
           </button>
         </td>
@@ -1851,7 +1851,7 @@ function renderReconBreaksTable() {
         <td class="px-2.5 py-2.5 whitespace-nowrap">
           <div class="inline-flex items-center gap-1">
             <span class="mono-code text-[11px] text-slate-300" title="${escapeHtml(breakId)}">${escapeHtml(shortId)}</span>
-            <button type="button" onclick="copyBreakId('${escapeHtml(breakId)}')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Break UUID">
+            <button type="button" data-action="copy-break-id" data-break-id="${escapeHtml(breakId)}" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Break UUID">
               Copy
             </button>
           </div>
@@ -1878,7 +1878,7 @@ function renderReconBreaksTable() {
           </span>
         </td>
         <td class="px-2.5 py-2.5 text-right whitespace-nowrap">
-          <button type="button" onclick="selectBreakForTriage('${escapeHtml(breakId)}')" class="px-2.5 py-1 rounded border text-[11px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/60 text-sky-200'}">
+          <button type="button" data-action="select-break-triage" data-break-id="${escapeHtml(breakId)}" class="px-2.5 py-1 rounded border text-[11px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/60 text-sky-200'}">
             ${isSelected ? 'Selected' : 'AI Triage'}
           </button>
         </td>
@@ -2405,10 +2405,10 @@ function renderApprovalsTable() {
       const decidingThis = ApprovalsState.isDecidingId === id;
       actionCellHtml = `
         <div class="inline-flex items-center justify-end gap-1.5">
-          <button type="button" onclick="decideApproval('${escapeHtml(id)}', 'approve')" ${decidingThis ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-emerald-500/50 bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-50 text-[11px] font-semibold text-white transition">
+          <button type="button" data-action="decide-approval" data-approval-id="${escapeHtml(id)}" data-decision="approve" ${decidingThis ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-emerald-500/50 bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-50 text-[11px] font-semibold text-white transition">
             Approve &amp; Post
           </button>
-          <button type="button" onclick="decideApproval('${escapeHtml(id)}', 'reject')" ${decidingThis ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-50 text-[11px] font-medium text-rose-200 transition">
+          <button type="button" data-action="decide-approval" data-approval-id="${escapeHtml(id)}" data-decision="reject" ${decidingThis ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-50 text-[11px] font-medium text-rose-200 transition">
             Reject
           </button>
         </div>
@@ -2417,7 +2417,7 @@ function renderApprovalsTable() {
       const jId = String(item.postedJournalEntryId);
       const shortJId = jId.length > 12 ? `${jId.slice(0, 8)}…` : jId;
       actionCellHtml = `
-        <button type="button" onclick="copyApprovalUuid('${escapeHtml(jId)}', 'Posted Journal UUID')" class="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-500/30 bg-emerald-950/40 hover:bg-emerald-900/40 text-[10px] mono-code text-emerald-300 transition" title="Posted Journal ID: ${escapeHtml(jId)}">
+        <button type="button" data-action="copy-approval-uuid" data-uuid="${escapeHtml(jId)}" data-label="Posted Journal UUID" class="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-500/30 bg-emerald-950/40 hover:bg-emerald-900/40 text-[10px] mono-code text-emerald-300 transition" title="Posted Journal ID: ${escapeHtml(jId)}">
           Journal: ${escapeHtml(shortJId)}
         </button>
       `;
@@ -2432,7 +2432,7 @@ function renderApprovalsTable() {
         <td class="px-3 py-2.5 whitespace-nowrap">
           <div class="inline-flex items-center gap-1.5">
             <span class="mono-code text-[11px] text-slate-300" title="${escapeHtml(id)}">${escapeHtml(shortId)}</span>
-            <button type="button" onclick="copyApprovalUuid('${escapeHtml(id)}', 'Approval Request UUID')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Approval UUID">
+            <button type="button" data-action="copy-approval-uuid" data-uuid="${escapeHtml(id)}" data-label="Approval Request UUID" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Approval UUID">
               Copy
             </button>
           </div>
@@ -2636,13 +2636,13 @@ async function loadAuditEvents() {
           <td class="px-2.5 py-2 whitespace-nowrap">
             <div class="inline-flex items-center gap-1">
               <span class="mono-code text-[11px] text-slate-400" title="${escapeHtml(prevHash)}">${escapeHtml(shortPrev || 'GENESIS')}</span>
-              ${prevHash ? `<button type="button" onclick="copyAuditHash('${escapeHtml(prevHash)}', 'Previous SHA-256 Hash')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full 64-char SHA-256 hash">Copy</button>` : ''}
+              ${prevHash ? `<button type="button" data-action="copy-audit-hash" data-hash="${escapeHtml(prevHash)}" data-label="Previous SHA-256 Hash" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full 64-char SHA-256 hash">Copy</button>` : ''}
             </div>
           </td>
           <td class="px-2.5 py-2 whitespace-nowrap">
             <div class="inline-flex items-center gap-1">
               <span class="mono-code text-[11px] text-emerald-300" title="${escapeHtml(entryHash)}">${escapeHtml(shortEntry || '—')}</span>
-              ${entryHash ? `<button type="button" onclick="copyAuditHash('${escapeHtml(entryHash)}', 'Record SHA-256 Hash')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full 64-char SHA-256 hash">Copy</button>` : ''}
+              ${entryHash ? `<button type="button" data-action="copy-audit-hash" data-hash="${escapeHtml(entryHash)}" data-label="Record SHA-256 Hash" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy full 64-char SHA-256 hash">Copy</button>` : ''}
             </div>
           </td>
         </tr>
@@ -2937,7 +2937,7 @@ function renderOutboxDlqTable() {
         <td class="px-2.5 py-2 whitespace-nowrap">
           <div class="inline-flex items-center gap-1">
             <span class="mono-code text-[11px] text-slate-300" title="${escapeHtml(id)}">${escapeHtml(shortId)}</span>
-            <button type="button" onclick="copyOutboxId('${escapeHtml(id)}')" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Event UUID">
+            <button type="button" data-action="copy-outbox-id" data-outbox-id="${escapeHtml(id)}" class="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] text-slate-300 transition" title="Copy Event UUID">
               Copy
             </button>
           </div>
@@ -2956,7 +2956,7 @@ function renderOutboxDlqTable() {
           <div class="text-[10px] text-slate-400 truncate mt-0.5" title="${escapeHtml(lastError)}">${escapeHtml(lastError)}</div>
         </td>
         <td class="px-2.5 py-2 text-right whitespace-nowrap">
-          <button type="button" onclick="replayOutboxEvent('${escapeHtml(id)}')" ${(!isReplayable || isReplayingThis) ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-600/80 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold text-white transition">
+          <button type="button" data-action="replay-outbox" data-outbox-id="${escapeHtml(id)}" ${(!isReplayable || isReplayingThis) ? 'disabled' : ''} class="px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-600/80 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold text-white transition">
             Replay Event
           </button>
         </td>
@@ -3224,7 +3224,182 @@ async function loadTelemetryMetrics() {
   }
 }
 
+function bindConsoleEventHandlers() {
+  document.addEventListener('click', (event) => {
+    const backdrop = event.target.closest('[data-backdrop-close]');
+    if (backdrop && event.target === backdrop) {
+      if (backdrop.dataset.backdropClose === 'reversal-modal') {
+        closeReversalModal();
+      }
+      return;
+    }
+
+    const actionEl = event.target.closest('[data-action]');
+    if (!actionEl) {
+      return;
+    }
+
+    const { action } = actionEl.dataset;
+    switch (action) {
+      case 'hide-toast':
+        hideToast();
+        break;
+      case 'refresh-health':
+        refreshSystemHealth();
+        break;
+      case 'copy-last-trace':
+        copyLastTraceId();
+        break;
+      case 'switch-persona': {
+        const persona = actionEl.dataset.persona;
+        const roles = (actionEl.dataset.roles || '').split(',').map((r) => r.trim()).filter(Boolean);
+        if (persona && roles.length > 0) {
+          switchPersona(persona, roles);
+        }
+        break;
+      }
+      case 'toggle-manual-jwt':
+        toggleManualJwt();
+        break;
+      case 'seed-demo':
+        seedDemoData();
+        break;
+      case 'copy-demo-accounts':
+        copyDemoAccountsSummary();
+        break;
+      case 'apply-manual-jwt':
+        applyManualJwt();
+        break;
+      case 'switch-tab':
+        if (actionEl.dataset.tab) {
+          switchTab(actionEl.dataset.tab);
+        }
+        break;
+      case 'load-accounts':
+        loadAccounts();
+        break;
+      case 'regen-idempotency-key':
+        regenerateIdempotencyKey();
+        break;
+      case 'capture-payment':
+        submitPaymentCapture(actionEl.dataset.replay === 'true');
+        break;
+      case 'load-journals':
+        loadJournals();
+        break;
+      case 'close-reversal-modal':
+        closeReversalModal();
+        break;
+      case 'regen-recon-batch-ref':
+        regenerateReconBatchRef();
+        break;
+      case 'load-sample-csv':
+        loadSampleReconCsv();
+        break;
+      case 'upload-recon-csv':
+        submitReconCsvUpload();
+        break;
+      case 'load-recon-batches':
+        loadReconBatches();
+        break;
+      case 'clear-recon-batch-filter':
+        clearReconBatchFilter();
+        break;
+      case 'load-recon-breaks':
+        loadReconBreaks();
+        break;
+      case 'run-ai-triage':
+        runAiTriageForSelectedBreak();
+        break;
+      case 'submit-triage-approval':
+        submitTriageToApprovalQueue();
+        break;
+      case 'load-approvals-queue':
+        loadApprovalsQueue();
+        break;
+      case 'load-telemetry-metrics':
+        loadTelemetryMetrics();
+        break;
+      case 'verify-audit-chain':
+        verifyAuditChain();
+        break;
+      case 'load-audit-events':
+        loadAuditEvents();
+        break;
+      case 'load-outbox-dlq':
+        loadOutboxDlq();
+        break;
+      case 'copy-account-uuid':
+        copyAccountUuid(actionEl.dataset.uuid || '', actionEl.dataset.code || '');
+        break;
+      case 'open-reversal-modal':
+        openReversalModal(actionEl.dataset.journalId || '', actionEl.dataset.referenceId || '');
+        break;
+      case 'select-recon-batch':
+        selectReconBatch(actionEl.dataset.batchId || '');
+        break;
+      case 'copy-break-id':
+        copyBreakId(actionEl.dataset.breakId || '');
+        break;
+      case 'select-break-triage':
+        selectBreakForTriage(actionEl.dataset.breakId || '');
+        break;
+      case 'decide-approval':
+        decideApproval(actionEl.dataset.approvalId || '', actionEl.dataset.decision || '');
+        break;
+      case 'copy-approval-uuid':
+        copyApprovalUuid(actionEl.dataset.uuid || '', actionEl.dataset.label || 'UUID');
+        break;
+      case 'copy-audit-hash':
+        copyAuditHash(actionEl.dataset.hash || '', actionEl.dataset.label || 'SHA-256 Hash');
+        break;
+      case 'copy-outbox-id':
+        copyOutboxId(actionEl.dataset.outboxId || '');
+        break;
+      case 'replay-outbox':
+        replayOutboxEvent(actionEl.dataset.outboxId || '');
+        break;
+      default:
+        break;
+    }
+  });
+
+  document.addEventListener('change', (event) => {
+    const changeEl = event.target.closest('[data-change-action]');
+    if (!changeEl) {
+      return;
+    }
+    switch (changeEl.dataset.changeAction) {
+      case 'recon-file-select':
+        handleReconFileSelect(event);
+        break;
+      case 'load-recon-breaks':
+        loadReconBreaks();
+        break;
+      case 'load-approvals-queue':
+        loadApprovalsQueue();
+        break;
+      default:
+        break;
+    }
+  });
+
+  document.addEventListener('submit', (event) => {
+    const formEl = event.target.closest('[data-submit-action]');
+    if (!formEl) {
+      return;
+    }
+    event.preventDefault();
+    if (formEl.dataset.submitAction === 'capture-payment') {
+      submitPaymentCapture(false);
+    } else if (formEl.dataset.submitAction === 'reverse-journal') {
+      submitJournalReversal();
+    }
+  });
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  bindConsoleEventHandlers();
   switchTab('tab-ledger');
   regenerateIdempotencyKey();
   regenerateReconBatchRef();

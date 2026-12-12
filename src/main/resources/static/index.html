@@ -15,7 +15,7 @@
         <p id="toast-title" class="font-semibold"></p>
         <p id="toast-detail" class="text-xs opacity-90 break-words"></p>
       </div>
-      <button type="button" onclick="hideToast()" class="text-xs opacity-70 hover:opacity-100 px-1.5 py-0.5 rounded" aria-label="Dismiss notification">&times;</button>
+      <button type="button" data-action="hide-toast" class="text-xs opacity-70 hover:opacity-100 px-1.5 py-0.5 rounded" aria-label="Dismiss notification">&times;</button>
     </div>
   </div>
 
@@ -36,10 +36,10 @@
                 LedgerGuard — Autonomous Financial Ledger &amp; AI Reconciliation Console
               </h1>
               <span id="env-badge" class="badge badge-pending-checker mono-code">LOCAL SANDBOX</span>
-              <button id="actuator-health-badge" type="button" onclick="refreshSystemHealth()" title="Click to refresh /actuator/health" class="badge badge-pending-checker mono-code cursor-pointer hover:opacity-90 transition">
+              <button id="actuator-health-badge" type="button" data-action="refresh-health" title="Click to refresh /actuator/health" class="badge badge-pending-checker mono-code cursor-pointer hover:opacity-90 transition">
                 API: CHECKING
               </button>
-              <button id="last-trace-badge" type="button" onclick="copyLastTraceId()" title="Click to copy latest X-Correlation-Id" class="badge bg-slate-800/80 border-slate-700 text-slate-300 mono-code cursor-pointer hover:opacity-90 transition">
+              <button id="last-trace-badge" type="button" data-action="copy-last-trace" title="Click to copy latest X-Correlation-Id" class="badge bg-slate-800/80 border-slate-700 text-slate-300 mono-code cursor-pointer hover:opacity-90 transition">
                 Trace: &mdash;
               </button>
             </div>
@@ -53,22 +53,22 @@
         <div class="flex flex-col items-start lg:items-end gap-2">
           <div id="persona-bar" class="flex flex-wrap items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl p-1.5 text-xs">
             <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500 px-2">Persona</span>
-            <button type="button" data-persona="ops.alice" onclick="switchPersona('ops.alice', ['OPS_MAKER'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+            <button type="button" data-action="switch-persona" data-persona="ops.alice" data-roles="OPS_MAKER" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
               Ops Maker
             </button>
-            <button type="button" data-persona="lead.bob" onclick="switchPersona('lead.bob', ['OPS_CHECKER'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+            <button type="button" data-action="switch-persona" data-persona="lead.bob" data-roles="OPS_CHECKER" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
               Ops Checker
             </button>
-            <button type="button" data-persona="audit.carol" onclick="switchPersona('audit.carol', ['AUDITOR'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+            <button type="button" data-action="switch-persona" data-persona="audit.carol" data-roles="AUDITOR" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
               Auditor
             </button>
-            <button type="button" data-persona="admin.dave" onclick="switchPersona('admin.dave', ['ADMIN'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+            <button type="button" data-action="switch-persona" data-persona="admin.dave" data-roles="ADMIN" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
               Admin
             </button>
-            <button type="button" data-persona="svc.ingestion" onclick="switchPersona('svc.ingestion', ['INGESTION'])" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
+            <button type="button" data-action="switch-persona" data-persona="svc.ingestion" data-roles="INGESTION" class="persona-btn px-2.5 py-1 rounded-lg border border-slate-800 text-slate-300 hover:bg-slate-800/80 transition">
               Ingestion
             </button>
-            <button id="toggle-manual-jwt" type="button" onclick="toggleManualJwt()" class="px-2.5 py-1 rounded-lg border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition" title="Paste custom Bearer JWT">
+            <button id="toggle-manual-jwt" type="button" data-action="toggle-manual-jwt" class="px-2.5 py-1 rounded-lg border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition" title="Paste custom Bearer JWT">
               Custom JWT
             </button>
             <a href="/swagger-ui.html" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-950/40 text-sky-300 hover:bg-sky-900/50 transition whitespace-nowrap" title="Open OpenAPI 3 Swagger UI">
@@ -84,7 +84,7 @@
 
             <div id="seed-bar" class="flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300">
               <span class="uppercase tracking-wider text-[10px] font-semibold text-slate-500 px-1">Sandbox</span>
-              <button id="btn-seed-demo" type="button" onclick="seedDemoData()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium transition">
+              <button id="btn-seed-demo" type="button" data-action="seed-demo" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed text-white font-medium transition">
                 <svg id="seed-demo-spinner" class="hidden w-3.5 h-3.5 animate-spin text-white" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                   <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                   <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
@@ -92,13 +92,13 @@
                 <span>Seed Demo Ledger &amp; Sample CSV</span>
               </button>
               <span id="seed-status-badge" class="mono-code px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[11px] text-slate-400">Not seeded yet</span>
-              <button id="seed-accounts-summary" type="button" onclick="copyDemoAccountsSummary()" title="Click to copy seeded account codes &amp; UUIDs" class="hidden mono-code max-w-md truncate px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300 hover:bg-emerald-900/50 transition"></button>
+              <button id="seed-accounts-summary" type="button" data-action="copy-demo-accounts" title="Click to copy seeded account codes &amp; UUIDs" class="hidden mono-code max-w-md truncate px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300 hover:bg-emerald-900/50 transition"></button>
             </div>
           </div>
 
           <div id="manual-jwt-drawer" class="hidden flex flex-wrap items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2 w-full max-w-md">
             <input id="manual-jwt-input" type="password" placeholder="Paste Bearer JWT (eyJ...)" class="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 mono-code placeholder:text-slate-500 focus:outline-none focus:border-sky-500" />
-            <button type="button" onclick="applyManualJwt()" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition">
+            <button type="button" data-action="apply-manual-jwt" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition">
               Apply Token
             </button>
           </div>
@@ -107,16 +107,16 @@
 
       <!-- Workspace Navigation Tabs -->
       <nav class="mt-4 -mb-4 flex overflow-x-auto gap-1" aria-label="Workspace Sections">
-        <button id="nav-tab-ledger" type="button" data-tab="tab-ledger" onclick="switchTab('tab-ledger')" class="nav-tab tab-active px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+        <button id="nav-tab-ledger" type="button" data-action="switch-tab" data-tab="tab-ledger" class="nav-tab tab-active px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
           1. Double-Entry Ledger &amp; Ingestion
         </button>
-        <button id="nav-tab-recon" type="button" data-tab="tab-recon" onclick="switchTab('tab-recon')" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+        <button id="nav-tab-recon" type="button" data-action="switch-tab" data-tab="tab-recon" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
           2. 3-Pass Reconciliation &amp; AI Triage
         </button>
-        <button id="nav-tab-approvals" type="button" data-tab="tab-approvals" onclick="switchTab('tab-approvals')" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+        <button id="nav-tab-approvals" type="button" data-action="switch-tab" data-tab="tab-approvals" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
           3. Four-Eyes Maker-Checker Queue
         </button>
-        <button id="nav-tab-audit" type="button" data-tab="tab-audit" onclick="switchTab('tab-audit')" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
+        <button id="nav-tab-audit" type="button" data-action="switch-tab" data-tab="tab-audit" class="nav-tab px-4 py-2.5 text-xs sm:text-sm font-medium rounded-t-lg whitespace-nowrap">
           4. SHA-256 Audit Chain &amp; Outbox DLQ
         </button>
       </nav>
@@ -139,7 +139,7 @@
               <span id="trial-balance-pill" class="mono-code px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-400">
                 Trial Balance Pending
               </span>
-              <button id="btn-refresh-accounts" type="button" onclick="loadAccounts()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+              <button id="btn-refresh-accounts" type="button" data-action="load-accounts" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
                 <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                 </svg>
@@ -181,14 +181,14 @@
             <span class="badge badge-pending-checker mono-code">Idempotency-Key</span>
           </div>
 
-          <form id="payment-capture-form" class="space-y-3" onsubmit="event.preventDefault(); submitPaymentCapture(false);">
+          <form id="payment-capture-form" class="space-y-3" data-submit-action="capture-payment">
             <div>
               <label for="ingest-idempotency-key" class="block text-[11px] font-medium text-slate-300 mb-1">
                 Idempotency-Key Header
               </label>
               <div class="flex items-center gap-2">
                 <input id="ingest-idempotency-key" type="text" maxlength="128" required class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 mono-code focus:outline-none focus:border-sky-500" placeholder="pay-req-..." />
-                <button id="btn-new-idempotency-key" type="button" onclick="regenerateIdempotencyKey()" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-medium text-slate-200 whitespace-nowrap transition">
+                <button id="btn-new-idempotency-key" type="button" data-action="regen-idempotency-key" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-medium text-slate-200 whitespace-nowrap transition">
                   New Key
                 </button>
               </div>
@@ -241,10 +241,10 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2 pt-1">
-              <button id="btn-capture-payment" type="button" onclick="submitPaymentCapture(false)" class="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
+              <button id="btn-capture-payment" type="button" data-action="capture-payment" data-replay="false" class="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
                 <span>Capture Payment</span>
               </button>
-              <button id="btn-replay-payment" type="button" onclick="submitPaymentCapture(true)" class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-amber-200 transition">
+              <button id="btn-replay-payment" type="button" data-action="capture-payment" data-replay="true" class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-amber-200 transition">
                 <span>Replay Same Idempotency Key</span>
               </button>
             </div>
@@ -265,7 +265,7 @@
             <span id="journals-count-badge" class="mono-code px-2.5 py-1 rounded-full border border-slate-700 bg-slate-950 text-[11px] font-medium text-slate-400">
               0 Journals
             </span>
-            <button id="btn-refresh-journals" type="button" onclick="loadJournals()" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+            <button id="btn-refresh-journals" type="button" data-action="load-journals" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
               <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
@@ -300,17 +300,17 @@
     </section>
 
     <!-- Contra-Entry Reversal Modal -->
-    <div id="reversal-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-labelledby="reversal-modal-title" onclick="if (event.target === this) closeReversalModal()">
+    <div id="reversal-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-labelledby="reversal-modal-title" data-backdrop-close="reversal-modal">
       <div class="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
         <div class="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div>
             <h3 id="reversal-modal-title" class="text-sm font-semibold text-slate-100">Post Immutable Contra-Entry Reversal</h3>
             <p class="text-[11px] text-slate-400">Flips every debit &amp; credit posting leg via <span class="mono-code text-slate-300">POST /api/v1/journals/{id}/reverse</span></p>
           </div>
-          <button type="button" onclick="closeReversalModal()" class="text-slate-400 hover:text-slate-200 px-2 py-1 text-base leading-none" aria-label="Close reversal modal">&times;</button>
+          <button type="button" data-action="close-reversal-modal" class="text-slate-400 hover:text-slate-200 px-2 py-1 text-base leading-none" aria-label="Close reversal modal">&times;</button>
         </div>
 
-        <form id="reversal-modal-form" class="p-5 space-y-4 text-xs" onsubmit="event.preventDefault(); submitJournalReversal();">
+        <form id="reversal-modal-form" class="p-5 space-y-4 text-xs" data-submit-action="reverse-journal">
           <div class="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-slate-400">Target Journal ID:</span>
@@ -330,7 +330,7 @@
           </div>
 
           <div class="flex items-center justify-end gap-2 pt-1">
-            <button type="button" onclick="closeReversalModal()" class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-medium text-slate-300 transition">
+            <button type="button" data-action="close-reversal-modal" class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-xs font-medium text-slate-300 transition">
               Cancel
             </button>
             <button id="btn-confirm-reversal" type="submit" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
@@ -361,7 +361,7 @@
                 </label>
                 <div class="flex items-center gap-1.5">
                   <input id="recon-batch-ref" type="text" maxlength="128" required class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 mono-code focus:outline-none focus:border-sky-500" placeholder="RZP-SETTLE-..." />
-                  <button type="button" onclick="regenerateReconBatchRef()" class="px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] font-medium text-slate-300 whitespace-nowrap transition" title="Generate new batch reference">
+                  <button type="button" data-action="regen-recon-batch-ref" class="px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] font-medium text-slate-300 whitespace-nowrap transition" title="Generate new batch reference">
                     New
                   </button>
                 </div>
@@ -383,10 +383,10 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <label class="inline-flex items-center gap-2 text-[11px] text-slate-300">
                 <span class="font-medium">CSV File:</span>
-                <input id="recon-csv-file" type="file" accept=".csv,text/csv" onchange="handleReconFileSelect(event)" class="text-[11px] text-slate-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-slate-700 file:text-[11px] file:font-medium file:bg-slate-950 file:text-slate-200 hover:file:bg-slate-800 cursor-pointer" />
+                <input id="recon-csv-file" type="file" accept=".csv,text/csv" data-change-action="recon-file-select" class="text-[11px] text-slate-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-slate-700 file:text-[11px] file:font-medium file:bg-slate-950 file:text-slate-200 hover:file:bg-slate-800 cursor-pointer" />
               </label>
 
-              <button id="btn-load-sample-csv" type="button" onclick="loadSampleReconCsv()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-[11px] font-medium text-emerald-300 transition">
+              <button id="btn-load-sample-csv" type="button" data-action="load-sample-csv" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-[11px] font-medium text-emerald-300 transition">
                 <span>Load Sample Razorpay CSV</span>
               </button>
             </div>
@@ -398,7 +398,7 @@
               <textarea id="recon-csv-preview" rows="5" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-[11px] text-slate-200 mono-code placeholder:text-slate-600 focus:outline-none focus:border-sky-500" placeholder="external_reference,settled_amount_paise,reported_fee_paise,currency,settled_at,raw_narration"></textarea>
             </div>
 
-            <button id="btn-upload-recon-csv" type="button" onclick="submitReconCsvUpload()" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
+            <button id="btn-upload-recon-csv" type="button" data-action="upload-recon-csv" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
               <span>Run 3-Pass Reconciliation</span>
             </button>
           </div>
@@ -411,7 +411,7 @@
                 <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-300">Recent Reconciliation Batches</h3>
                 <span id="recon-batches-count-badge" class="mono-code px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[10px] text-slate-400">0</span>
               </div>
-              <button id="btn-refresh-recon-batches" type="button" onclick="loadReconBatches()" class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-[11px] font-medium text-slate-300 transition">
+              <button id="btn-refresh-recon-batches" type="button" data-action="load-recon-batches" class="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-[11px] font-medium text-slate-300 transition">
                 <span>Refresh</span>
               </button>
             </div>
@@ -452,10 +452,10 @@
             <div class="flex flex-wrap items-center gap-2">
               <div class="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-300">
                 <span id="breaks-batch-filter-badge" class="mono-code text-slate-300">All Batches</span>
-                <button id="btn-clear-batch-filter" type="button" onclick="clearReconBatchFilter()" class="hidden ml-1 text-slate-400 hover:text-rose-300 font-bold leading-none" title="Clear batch filter" aria-label="Clear batch filter">&times;</button>
+                <button id="btn-clear-batch-filter" type="button" data-action="clear-recon-batch-filter" class="hidden ml-1 text-slate-400 hover:text-rose-300 font-bold leading-none" title="Clear batch filter" aria-label="Clear batch filter">&times;</button>
               </div>
 
-              <select id="breaks-status-filter" onchange="loadReconBreaks()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500" aria-label="Filter breaks by status">
+              <select id="breaks-status-filter" data-change-action="load-recon-breaks" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500" aria-label="Filter breaks by status">
                 <option value="ALL">All Statuses</option>
                 <option value="OPEN">OPEN</option>
                 <option value="AI_TRIAGED">AI_TRIAGED</option>
@@ -464,7 +464,7 @@
                 <option value="DISMISSED">DISMISSED</option>
               </select>
 
-              <button id="btn-refresh-breaks" type="button" onclick="loadReconBreaks()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+              <button id="btn-refresh-breaks" type="button" data-action="load-recon-breaks" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
                 <span>Refresh</span>
               </button>
             </div>
@@ -534,7 +534,7 @@
               </div>
             </div>
 
-            <button id="btn-run-triage" type="button" onclick="runAiTriageForSelectedBreak()" class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white whitespace-nowrap transition">
+            <button id="btn-run-triage" type="button" data-action="run-ai-triage" class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white whitespace-nowrap transition">
               <span>Re-run AI Analysis</span>
             </button>
           </div>
@@ -597,7 +597,7 @@
 
                 <p id="triage-safety-note" class="hidden rounded-md border border-rose-500/40 bg-rose-950/40 px-2.5 py-2 text-[11px] text-rose-200"></p>
 
-                <button id="btn-submit-triage-approval" type="button" onclick="submitTriageToApprovalQueue()" class="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
+                <button id="btn-submit-triage-approval" type="button" data-action="submit-triage-approval" class="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white transition">
                   <span>Submit Proposal to Checker Queue</span>
                 </button>
               </div>
@@ -624,14 +624,14 @@
               Checker Privilege Check Pending
             </span>
 
-            <select id="approvals-status-filter" onchange="loadApprovalsQueue()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500" aria-label="Filter approvals by status">
+            <select id="approvals-status-filter" data-change-action="load-approvals-queue" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500" aria-label="Filter approvals by status">
               <option value="ALL">All Statuses</option>
               <option value="PENDING_CHECKER">PENDING_CHECKER</option>
               <option value="APPROVED_AND_POSTED">APPROVED_AND_POSTED</option>
               <option value="REJECTED">REJECTED</option>
             </select>
 
-            <button id="btn-refresh-approvals" type="button" onclick="loadApprovalsQueue()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+            <button id="btn-refresh-approvals" type="button" data-action="load-approvals-queue" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
               <span>Refresh</span>
             </button>
           </div>
@@ -680,7 +680,7 @@
             <p class="text-xs text-slate-400">Real-time operational counters from <span class="mono-code text-slate-300">/actuator/metrics/ledgerguard.*</span> (scraped at <span class="mono-code text-slate-300">/actuator/prometheus</span>)</p>
           </div>
 
-          <button id="btn-refresh-telemetry" type="button" onclick="loadTelemetryMetrics()" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+          <button id="btn-refresh-telemetry" type="button" data-action="load-telemetry-metrics" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
             <span>Refresh Metrics</span>
           </button>
         </div>
@@ -742,10 +742,10 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
-              <button id="btn-verify-audit-chain" type="button" onclick="verifyAuditChain()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition">
+              <button id="btn-verify-audit-chain" type="button" data-action="verify-audit-chain" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition">
                 <span>Verify SHA-256 Chain</span>
               </button>
-              <button id="btn-refresh-audit-events" type="button" onclick="loadAuditEvents()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+              <button id="btn-refresh-audit-events" type="button" data-action="load-audit-events" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
                 <span>Refresh</span>
               </button>
             </div>
@@ -789,7 +789,7 @@
               <p class="text-xs text-slate-400">ADMIN-only poison-pill inspection &amp; audited replay (<span class="mono-code text-slate-300">GET /api/v1/outbox/dead-letters</span>)</p>
             </div>
 
-            <button id="btn-refresh-outbox-dlq" type="button" onclick="loadOutboxDlq()" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
+            <button id="btn-refresh-outbox-dlq" type="button" data-action="load-outbox-dlq" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 transition">
               <span>Refresh</span>
             </button>
           </div>

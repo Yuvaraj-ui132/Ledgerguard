@@ -35,7 +35,11 @@ public class JwtTokenService {
     private static final Base64.Decoder BASE64_URL_DECODER = Base64.getUrlDecoder();
     private static final Set<String> KNOWN_PLACEHOLDER_SECRETS = Set.of(
             "ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes",
+            "ledgerguard-local-jwt-hmac-sha256-secret-key-min-32-bytes",
             "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes",
+            "ledgerguard-dev-audit-hmac-sha256-secret-key-min-32-bytes",
+            "ledgerguard-local-audit-hmac-sha256-secret-key-min-32-bytes",
+            "ledgerguard-test-audit-hmac-sha256-secret-key-at-least-32-bytes",
             "replace-with-at-least-32-char-base64-or-hex-secret",
             "changeme",
             "secret",
@@ -57,7 +61,7 @@ public class JwtTokenService {
 
     @Autowired
     public JwtTokenService(
-            @Value("${ledgerguard.security.jwt-secret}") String jwtSecret,
+            @Value("${ledgerguard.security.jwt-secret:}") String jwtSecret,
             @Value("${ledgerguard.security.jwt-issuer:ledgerguard}") String expectedIssuer,
             ObjectMapper objectMapper,
             @Autowired(required = false) Environment environment) {
@@ -68,16 +72,17 @@ public class JwtTokenService {
     }
 
     private static void validateJwtSecret(String jwtSecret, Environment environment) {
-        boolean strictProfile = environment != null && environment.acceptsProfiles(Profiles.of("prod | cloud"));
+        boolean strictProfile = environment != null
+                && !environment.acceptsProfiles(Profiles.of("local | dev | test"));
         String trimmed = jwtSecret == null ? "" : jwtSecret.trim();
         if (strictProfile) {
             if (trimmed.isEmpty() || trimmed.getBytes(StandardCharsets.UTF_8).length < 32) {
                 throw new IllegalStateException(
-                        "Fail-closed security error: ledgerguard.security.jwt-secret must be at least 32 bytes in prod/cloud profiles");
+                        "Fail-closed security error: ledgerguard.security.jwt-secret must be at least 32 bytes when local/dev/test profile is not active");
             }
             if (KNOWN_PLACEHOLDER_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT))) {
                 throw new IllegalStateException(
-                        "Fail-closed security error: ledgerguard.security.jwt-secret must not use a dev/placeholder secret in prod/cloud profiles");
+                        "Fail-closed security error: ledgerguard.security.jwt-secret must not use a dev/placeholder secret when local/dev/test profile is not active");
             }
         }
         if (jwtSecret == null || jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {

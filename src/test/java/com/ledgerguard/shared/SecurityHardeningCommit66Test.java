@@ -60,9 +60,12 @@ class SecurityHardeningCommit66Test {
     }
 
     @Test
-    void devAuthControllerIsEnabledInLocalDevTestAndIssuesSeniorCheckerTokens() {
+    void devAuthControllerIsEnabledInLocalDevTestOnlyWhenOptInFlagIsTrueAndIssuesSeniorCheckerTokens() {
         for (String profile : new String[]{"local", "dev", "test"}) {
-            contextRunner.withPropertyValues("spring.profiles.active=" + profile)
+            contextRunner.withPropertyValues(
+                            "spring.profiles.active=" + profile,
+                            "ledgerguard.security.dev-auth-enabled=true"
+                    )
                     .run(ctx -> {
                         assertThat(ctx).hasSingleBean(DevAuthController.class);
 

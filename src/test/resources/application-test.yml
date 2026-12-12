@@ -25,6 +25,8 @@ ledgerguard:
   security:
     jwt-secret: ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes
     jwt-issuer: ledgerguard
+    audit-hmac-secret: ledgerguard-test-audit-hmac-sha256-secret-key-at-least-32-bytes
+    dev-auth-enabled: true
   outbox:
     enabled: false
     kafka-enabled: false
