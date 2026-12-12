@@ -2,6 +2,7 @@ package com.ledgerguard.reconciliation;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.JournalEntryView;
 import com.ledgerguard.ledger.LedgerFacade;
@@ -42,6 +43,8 @@ import java.util.stream.Collectors;
 @Service
 class ReconciliationEngineService implements ReconciliationFacade {
 
+    static final int MAX_JSON_BATCH_ITEMS = 1_000;
+
     private static final BigDecimal CONFIDENCE_EXACT = new BigDecimal("1.0000");
     private static final BigDecimal CONFIDENCE_FEE_ADJUSTED = new BigDecimal("0.9500");
     private static final BigDecimal CONFIDENCE_FUZZY = new BigDecimal("0.8500");
@@ -52,6 +55,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
     private final SettlementCsvParser csvParser;
     private final LedgerFacade ledgerFacade;
     private final OutboxPublisher outboxPublisher;
+    private final AuditRecorder auditRecorder;
     private final AuditHelper auditHelper;
     private final ObjectMapper objectMapper;
     private final ReconciliationProperties properties;
@@ -68,7 +72,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
             ObjectMapper objectMapper,
             ReconciliationProperties properties) {
         this(batchRepository, itemRepository, breakRepository, csvParser, ledgerFacade,
-                outboxPublisher, auditHelper, objectMapper, properties, null);
+                outboxPublisher, null, auditHelper, objectMapper, properties, null);
     }
 
     @Autowired
@@ -79,6 +83,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
             SettlementCsvParser csvParser,
             LedgerFacade ledgerFacade,
             OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
             AuditHelper auditHelper,
             ObjectMapper objectMapper,
             ReconciliationProperties properties,
@@ -89,6 +94,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
         this.csvParser = csvParser;
         this.ledgerFacade = ledgerFacade;
         this.outboxPublisher = outboxPublisher;
+        this.auditRecorder = auditRecorder;
         this.auditHelper = auditHelper;
         this.objectMapper = objectMapper;
         this.properties = properties;
@@ -115,6 +121,10 @@ class ReconciliationEngineService implements ReconciliationFacade {
             String payloadSha256,
             List<SettlementBatchItemInput> items,
             String uploadedBy) {
+        if (items != null && items.size() > MAX_JSON_BATCH_ITEMS) {
+            throw new IllegalArgumentException(
+                    "JSON settlement batch cannot exceed " + MAX_JSON_BATCH_ITEMS + " items: " + items.size());
+        }
         String resolvedSha = (payloadSha256 != null && !payloadSha256.isBlank())
                 ? payloadSha256.trim()
                 : computeJsonBatchSha256(items);
@@ -392,7 +402,38 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
         ReconciliationBatchSummary summary = toBatchSummary(batch, items, breaks);
         outboxPublisher.enqueue("RECONCILIATION_BATCH", batch.getId(), "ReconciliationBatchCompleted", summary);
+        if (auditRecorder != null) {
+            auditRecorder.recordEvent(
+                    "RECONCILIATION_BATCH_UPLOADED",
+                    "RECONCILIATION_BATCH",
+                    batch.getId(),
+                    new BatchAuditPayload(
+                            batch.getBatchReference(),
+                            batch.getSourceProvider(),
+                            batch.getFileSha256(),
+                            batch.getTotalRows(),
+                            exactCount,
+                            feeAdjustedCount,
+                            fuzzyCount,
+                            breaks.size(),
+                            actor
+                    )
+            );
+        }
         return summary;
+    }
+
+    private record BatchAuditPayload(
+            String batchReference,
+            String sourceProvider,
+            String fileSha256,
+            int totalRows,
+            int matchedExactCount,
+            int matchedFeeAdjustedCount,
+            int matchedFuzzyCount,
+            int breakCount,
+            String uploadedBy
+    ) {
     }
 
     private int runPass1ExactMatch(

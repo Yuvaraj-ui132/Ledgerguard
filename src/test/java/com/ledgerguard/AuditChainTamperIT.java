@@ -217,19 +217,19 @@ class AuditChainTamperIT {
                                 """))
                 .andExpect(status().isForbidden());
 
-        // 5. Auditor inspects paginated audit events and verifies intact chain
+        // 5. Auditor inspects paginated audit events and verifies intact chain (3 accounts + 1 payment + 1 batch + 1 triage + 1 approval = 7)
         mockMvc.perform(get("/api/v1/audit/events")
                         .header("Authorization", auditorBearer)
                         .param("page", "0")
                         .param("size", "10"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content.length()").value(6));
+                .andExpect(jsonPath("$.content.length()").value(7));
 
         mockMvc.perform(get("/api/v1/audit/verify-integrity")
                         .header("Authorization", auditorBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.valid").value(true))
-                .andExpect(jsonPath("$.verifiedCount").value(6))
+                .andExpect(jsonPath("$.verifiedCount").value(7))
                 .andExpect(jsonPath("$.status").value("CHAIN_VALID"));
 
         mockMvc.perform(get("/api/v1/audit/summary")
@@ -239,7 +239,7 @@ class AuditChainTamperIT {
                 .andExpect(jsonPath("$.totalAssetBalancePaise").value(100_000L))
                 .andExpect(jsonPath("$.totalLiabilityBalancePaise").value(100_000L))
                 .andExpect(jsonPath("$.accountingEquationBalanced").value(true))
-                .andExpect(jsonPath("$.totalChainEvents").value(6))
+                .andExpect(jsonPath("$.totalChainEvents").value(7))
                 .andExpect(jsonPath("$.chainIntegrityValid").value(true));
 
         // 6. Direct SQL UPDATE and TRUNCATE (even with legacy audit_test_bypass GUC) are rejected by V11 triggers

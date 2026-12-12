@@ -1,5 +1,7 @@
 package com.ledgerguard.shared;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -40,8 +42,18 @@ public class SecurityConfig {
             HttpSecurity http,
             JwtTokenService jwtTokenService,
             Environment environment,
+            ObjectProvider<ObjectMapper> objectMapperProvider,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver exceptionResolver) throws Exception {
         JwtAuthenticationFilter jwtFilter = new JwtAuthenticationFilter(jwtTokenService);
+        int apiRateLimitPerMinute = environment.getProperty(
+                "ledgerguard.security.api-rate-limit-per-minute",
+                Integer.class,
+                300
+        );
+        ApiRateLimitFilter rateLimitFilter = new ApiRateLimitFilter(
+                apiRateLimitPerMinute,
+                objectMapperProvider.getIfAvailable(ObjectMapper::new)
+        );
         boolean allowDevAuth = environment.acceptsProfiles(Profiles.of("local | dev | test"));
 
         return http
@@ -116,6 +128,7 @@ public class SecurityConfig {
                                 exceptionResolver.resolveException(request, response, null, accessDeniedException))
                 )
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(rateLimitFilter, JwtAuthenticationFilter.class)
                 .build();
     }
 

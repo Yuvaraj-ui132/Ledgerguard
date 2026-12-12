@@ -6,38 +6,116 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ledgerguard.shared.AuditHelper;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
-import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 class AuditChainService implements AuditRecorder, AuditFacade {
 
     static final String GENESIS_HASH = "0".repeat(64);
     static final String STATUS_VALID = "CHAIN_VALID";
     static final String STATUS_COMPROMISED = "CHAIN_COMPROMISED";
+    static final int VERIFICATION_BATCH_SIZE = 500;
+    private static final String HMAC_ALG = "HmacSHA256";
+    private static final String DEFAULT_DEV_AUDIT_SECRET =
+            "ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes";
+    private static final Set<String> KNOWN_PLACEHOLDER_SECRETS = Set.of(
+            DEFAULT_DEV_AUDIT_SECRET,
+            "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes",
+            "replace-with-at-least-32-char-base64-or-hex-secret",
+            "changeme",
+            "secret",
+            "dev-secret",
+            "default-secret"
+    );
 
     private final AuditChainEventRepository repository;
     private final TrialBalanceProvider trialBalanceProvider;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
     private final AuditHelper auditHelper;
+    private final byte[] hmacKeyBytes;
+
+    AuditChainService(
+            AuditChainEventRepository repository,
+            TrialBalanceProvider trialBalanceProvider,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            AuditHelper auditHelper) {
+        this(repository, trialBalanceProvider, jdbcTemplate, objectMapper, auditHelper,
+                DEFAULT_DEV_AUDIT_SECRET, null);
+    }
+
+    AuditChainService(
+            AuditChainEventRepository repository,
+            TrialBalanceProvider trialBalanceProvider,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            AuditHelper auditHelper,
+            String auditHmacSecret) {
+        this(repository, trialBalanceProvider, jdbcTemplate, objectMapper, auditHelper, auditHmacSecret, null);
+    }
+
+    @Autowired
+    AuditChainService(
+            AuditChainEventRepository repository,
+            TrialBalanceProvider trialBalanceProvider,
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            AuditHelper auditHelper,
+            @Value("${ledgerguard.security.audit-hmac-secret:${ledgerguard.security.jwt-secret:ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes}}") String auditHmacSecret,
+            @Autowired(required = false) Environment environment) {
+        validateHmacSecret(auditHmacSecret, environment);
+        this.repository = repository;
+        this.trialBalanceProvider = trialBalanceProvider;
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+        this.auditHelper = auditHelper;
+        this.hmacKeyBytes = auditHmacSecret.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void validateHmacSecret(String auditHmacSecret, Environment environment) {
+        boolean strictProfile = environment != null && environment.acceptsProfiles(Profiles.of("prod | cloud"));
+        String trimmed = auditHmacSecret == null ? "" : auditHmacSecret.trim();
+        if (strictProfile) {
+            if (trimmed.isEmpty() || trimmed.getBytes(StandardCharsets.UTF_8).length < 32) {
+                throw new IllegalStateException(
+                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must be at least 32 bytes in prod/cloud profiles");
+            }
+            if (KNOWN_PLACEHOLDER_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT))) {
+                throw new IllegalStateException(
+                        "Fail-closed security error: ledgerguard.security.audit-hmac-secret must not use a dev/placeholder secret in prod/cloud profiles");
+            }
+        }
+        if (auditHmacSecret == null || auditHmacSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalArgumentException("ledgerguard.security.audit-hmac-secret must be at least 32 bytes for HmacSHA256");
+        }
+    }
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
@@ -62,17 +140,29 @@ class AuditChainService implements AuditRecorder, AuditFacade {
         long nextSeq = latest.map(e -> e.getSequenceNumber() + 1L).orElse(1L);
         String previousHash = latest.map(e -> e.getRecordHash().trim()).orElse(GENESIS_HASH);
 
+        String normalizedEventType = eventType.trim();
+        String normalizedAggregateType = aggregateType.trim();
         String payloadSha256 = sha256Hex(canonicalize(objectMapper.valueToTree(payload)));
-        String actorId = auditHelper.currentActor();
-        String actorRole = auditHelper.currentActorRole();
+        String actorId = auditHelper.currentActor().trim();
+        String actorRole = auditHelper.currentActorRole().trim();
         Instant occurredAt = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
 
-        String recordHash = computeRecordHash(nextSeq, previousHash, payloadSha256, actorId, occurredAt);
+        String recordHash = computeRecordHash(
+                nextSeq,
+                previousHash,
+                normalizedEventType,
+                normalizedAggregateType,
+                aggregateId,
+                actorId,
+                actorRole,
+                payloadSha256,
+                occurredAt
+        );
 
         repository.saveAndFlush(new AuditChainEventEntity(
                 nextSeq,
-                eventType.trim(),
-                aggregateType.trim(),
+                normalizedEventType,
+                normalizedAggregateType,
                 aggregateId,
                 actorId,
                 actorRole,
@@ -92,33 +182,62 @@ class AuditChainService implements AuditRecorder, AuditFacade {
     @Override
     @Transactional(readOnly = true)
     public AuditIntegrityReport verifyIntegrity() {
-        List<AuditChainEventEntity> events = repository.findAllByOrderBySequenceNumberAsc();
         String expectedPreviousHash = GENESIS_HASH;
+        long expectedSequenceNumber = 1L;
         long verifiedCount = 0L;
+        int page = 0;
 
-        for (AuditChainEventEntity event : events) {
-            String storedPrevHash = event.getPreviousHash().trim();
-            String storedPayloadHash = event.getPayloadSha256().trim();
-            String storedRecordHash = event.getRecordHash().trim();
-
-            if (!expectedPreviousHash.equals(storedPrevHash)) {
-                return new AuditIntegrityReport(false, verifiedCount, event.getSequenceNumber(), STATUS_COMPROMISED);
-            }
-
-            String recomputed = computeRecordHash(
-                    event.getSequenceNumber(),
-                    storedPrevHash,
-                    storedPayloadHash,
-                    event.getActorId(),
-                    event.getOccurredAt().truncatedTo(ChronoUnit.MICROS)
+        Page<AuditChainEventEntity> slice;
+        do {
+            Pageable pageable = PageRequest.of(
+                    page,
+                    VERIFICATION_BATCH_SIZE,
+                    Sort.by(Sort.Direction.ASC, "sequenceNumber")
             );
-            if (!recomputed.equals(storedRecordHash)) {
-                return new AuditIntegrityReport(false, verifiedCount, event.getSequenceNumber(), STATUS_COMPROMISED);
-            }
+            slice = repository.findAll(pageable);
+            for (AuditChainEventEntity event : slice.getContent()) {
+                if (event.getSequenceNumber() != expectedSequenceNumber) {
+                    return new AuditIntegrityReport(
+                            false,
+                            verifiedCount,
+                            Math.min(event.getSequenceNumber(), expectedSequenceNumber),
+                            STATUS_COMPROMISED
+                    );
+                }
 
-            expectedPreviousHash = storedRecordHash;
-            verifiedCount++;
-        }
+                String storedPrevHash = event.getPreviousHash().trim();
+                String storedPayloadHash = event.getPayloadSha256().trim();
+                String storedRecordHash = event.getRecordHash().trim();
+
+                if (!MessageDigest.isEqual(
+                        expectedPreviousHash.getBytes(StandardCharsets.UTF_8),
+                        storedPrevHash.getBytes(StandardCharsets.UTF_8))) {
+                    return new AuditIntegrityReport(false, verifiedCount, event.getSequenceNumber(), STATUS_COMPROMISED);
+                }
+
+                String recomputed = computeRecordHash(
+                        event.getSequenceNumber(),
+                        storedPrevHash,
+                        event.getEventType().trim(),
+                        event.getAggregateType().trim(),
+                        event.getAggregateId(),
+                        event.getActorId().trim(),
+                        event.getActorRole().trim(),
+                        storedPayloadHash,
+                        event.getOccurredAt().truncatedTo(ChronoUnit.MICROS)
+                );
+                if (!MessageDigest.isEqual(
+                        recomputed.getBytes(StandardCharsets.UTF_8),
+                        storedRecordHash.getBytes(StandardCharsets.UTF_8))) {
+                    return new AuditIntegrityReport(false, verifiedCount, event.getSequenceNumber(), STATUS_COMPROMISED);
+                }
+
+                expectedPreviousHash = storedRecordHash;
+                expectedSequenceNumber++;
+                verifiedCount++;
+            }
+            page++;
+        } while (slice.hasNext());
 
         return new AuditIntegrityReport(true, verifiedCount, null, STATUS_VALID);
     }
@@ -149,18 +268,41 @@ class AuditChainService implements AuditRecorder, AuditFacade {
         );
     }
 
-    private String computeRecordHash(
+    String computeRecordHash(
             long sequenceNumber,
             String previousHash,
-            String payloadSha256,
+            String eventType,
+            String aggregateType,
+            UUID aggregateId,
             String actorId,
+            String actorRole,
+            String payloadSha256,
             Instant occurredAt) {
         String preimage = sequenceNumber
                 + "|" + previousHash
+                + "|" + encodeField(eventType)
+                + "|" + encodeField(aggregateType)
+                + "|" + aggregateId
+                + "|" + encodeField(actorId)
+                + "|" + encodeField(actorRole)
                 + "|" + payloadSha256
-                + "|" + actorId
                 + "|" + DateTimeFormatter.ISO_INSTANT.format(occurredAt);
-        return sha256Bytes(preimage.getBytes(StandardCharsets.UTF_8));
+        return hmacSha256Hex(preimage.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String encodeField(String value) {
+        String safe = value == null ? "" : value;
+        return safe.length() + ":" + safe;
+    }
+
+    private String hmacSha256Hex(byte[] data) {
+        try {
+            Mac mac = Mac.getInstance(HMAC_ALG);
+            mac.init(new SecretKeySpec(hmacKeyBytes, HMAC_ALG));
+            return HexFormat.of().formatHex(mac.doFinal(data));
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("HMAC-SHA256 calculation failed", ex);
+        }
     }
 
     private JsonNode canonicalize(JsonNode node) {

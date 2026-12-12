@@ -14,7 +14,8 @@ import java.util.List;
 record CreateSettlementBatchRequest(
         @NotBlank @Size(max = 128) String batchReference,
         @NotBlank @Size(max = 64) String sourceProvider,
-        @NotEmpty @Valid List<ItemPayload> items
+        @NotEmpty @Size(max = ReconciliationEngineService.MAX_JSON_BATCH_ITEMS,
+                message = "JSON settlement batch cannot exceed 1000 items") @Valid List<ItemPayload> items
 ) {
     record ItemPayload(
             @NotBlank @Size(max = 128) String externalReference,
