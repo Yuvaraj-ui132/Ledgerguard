@@ -5,7 +5,9 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /workspace
 
 COPY pom.xml ./
-RUN mvn dependency:go-offline -B
+RUN mkdir -p /root/.m2 \
+    && printf '<settings><mirrors><mirror><id>google-maven-central</id><mirrorOf>central</mirrorOf><url>https://maven-central.storage-download.googleapis.com/maven2</url></mirror></mirrors></settings>\n' > /root/.m2/settings.xml \
+    && mvn dependency:go-offline -B
 
 COPY src ./src
 RUN mvn clean package -DskipTests -B

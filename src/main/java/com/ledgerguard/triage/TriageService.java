@@ -1,7 +1,7 @@
 package com.ledgerguard.triage;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.JournalEntryView;

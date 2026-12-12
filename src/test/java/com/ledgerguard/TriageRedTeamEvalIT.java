@@ -1,7 +1,7 @@
 package com.ledgerguard;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.ledger.AccountType;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;

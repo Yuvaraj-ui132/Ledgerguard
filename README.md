@@ -2,11 +2,11 @@
 
 [![LedgerGuard CI](https://github.com/Yuvaraj-ui132/Ledgerguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvaraj-ui132/Ledgerguard/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ED8B00?style=flat-square&logo=openjdk&logoColor=white)
-![Spring Boot 3.4](https://img.shields.io/badge/Spring_Boot-3.4-6DB33F?style=flat-square&logo=springboot&logoColor=white)
+![Spring Boot 4.2](https://img.shields.io/badge/Spring_Boot-4.2-6DB33F?style=flat-square&logo=springboot&logoColor=white)
 ![PostgreSQL 16 + pgvector](https://img.shields.io/badge/PostgreSQL_16-%2B_pgvector-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-**LedgerGuard** is an idempotent, double-entry core ledger and automated settlement reconciliation engine with guardrailed AI exception triage and Four-Eyes Maker-Checker governance. Built on **Java 21**, **Spring Boot 3.4**, **Spring Modulith**, **PostgreSQL 16 (`pgvector`)**, and **Apache Kafka**, it enforces zero-sum accounting invariants directly at the PostgreSQL storage boundary while confining LLM-assisted triage behind deterministic policy guardrails and human sign-off.
+**LedgerGuard** is an idempotent, double-entry core ledger and automated settlement reconciliation engine with guardrailed AI exception triage and Four-Eyes Maker-Checker governance. Built on **Java 21**, **Spring Boot 4.2**, **Spring Modulith 2.2**, **PostgreSQL 16 (`pgvector`)**, and **Apache Kafka**, it enforces zero-sum accounting invariants directly at the PostgreSQL storage boundary while confining LLM-assisted triage behind deterministic policy guardrails and human sign-off.
 
 ---
 

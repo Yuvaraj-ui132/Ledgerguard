@@ -1,7 +1,7 @@
 package com.ledgerguard.reconciliation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.JournalEntryView;
@@ -713,7 +713,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
         try {
             byte[] bytes = objectMapper.writeValueAsBytes(items);
             return sha256Hex(bytes);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize JSON settlement batch for hashing", ex);
         }
     }

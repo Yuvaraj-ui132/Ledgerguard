@@ -1,6 +1,6 @@
 package com.ledgerguard.reconciliation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;

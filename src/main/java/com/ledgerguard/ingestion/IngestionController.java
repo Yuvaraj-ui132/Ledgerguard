@@ -1,6 +1,6 @@
 package com.ledgerguard.ingestion;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.ledgerguard.ledger.AccountType;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;

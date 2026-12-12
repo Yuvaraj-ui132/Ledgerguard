@@ -1,7 +1,7 @@
 package com.ledgerguard.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -38,7 +38,7 @@ class KafkaOutboxTransport implements OutboxTransport {
         String json;
         try {
             json = objectMapper.writeValueAsString(envelope);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize outbox envelope " + envelope.eventId(), ex);
         }
 

@@ -1,10 +1,10 @@
 package com.ledgerguard.ingestion;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.ledgerguard.shared.ConflictException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -74,7 +74,7 @@ class IdempotentIngestionService {
     private JsonNode canonicalize(JsonNode node) {
         if (node.isObject()) {
             TreeMap<String, JsonNode> sorted = new TreeMap<>();
-            node.fields().forEachRemaining(entry -> sorted.put(entry.getKey(), canonicalize(entry.getValue())));
+            node.properties().forEach(entry -> sorted.put(entry.getKey(), canonicalize(entry.getValue())));
             ObjectNode result = objectMapper.createObjectNode();
             sorted.forEach(result::set);
             return result;
@@ -94,7 +94,7 @@ class IdempotentIngestionService {
             byte[] bytes = objectMapper.writeValueAsBytes(canonicalNode);
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
             return HexFormat.of().formatHex(digest);
-        } catch (JsonProcessingException | NoSuchAlgorithmException ex) {
+        } catch (JacksonException | NoSuchAlgorithmException ex) {
             throw new IllegalStateException("Failed to compute canonical SHA-256 request hash", ex);
         }
     }

@@ -1,8 +1,6 @@
 package com.ledgerguard.reconciliation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.outbox.OutboxPublisher;
@@ -58,9 +56,7 @@ class ReconciliationHardeningCommit67Test {
         outboxPublisher = mock(OutboxPublisher.class);
         auditRecorder = mock(AuditRecorder.class);
 
-        ObjectMapper mapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        ObjectMapper mapper = new ObjectMapper();
 
         when(batchRepository.existsByFileSha256(anyString())).thenReturn(false);
         when(batchRepository.existsByBatchReference(anyString())).thenReturn(false);

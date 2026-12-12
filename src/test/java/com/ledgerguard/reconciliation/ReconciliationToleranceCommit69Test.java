@@ -1,8 +1,6 @@
 package com.ledgerguard.reconciliation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.JournalEntryView;
@@ -63,9 +61,7 @@ class ReconciliationToleranceCommit69Test {
         when(itemRepo.findAllClaimedJournalEntryIds()).thenReturn(Set.of());
         when(itemRepo.findAllPreviouslyMatchedExternalReferences()).thenReturn(Set.of());
 
-        ObjectMapper mapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        ObjectMapper mapper = new ObjectMapper();
 
         ReconciliationEngineService engine = new ReconciliationEngineService(
                 batchRepo, itemRepo, breakRepo, new SettlementCsvParser(), ledgerFacade,

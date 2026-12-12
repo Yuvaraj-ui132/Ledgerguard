@@ -1,7 +1,7 @@
 package com.ledgerguard.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.shared.AuditHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,7 +43,7 @@ class DomainEventInboxConsumer {
         OutboxEventEnvelope envelope;
         try {
             envelope = objectMapper.readValue(rawEnvelope, OutboxEventEnvelope.class);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             log.error("Skipping poison Kafka inbox message: invalid JSON payload", ex);
             return;
         }

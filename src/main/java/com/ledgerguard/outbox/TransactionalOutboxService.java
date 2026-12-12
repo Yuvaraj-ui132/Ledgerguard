@@ -1,8 +1,8 @@
 package com.ledgerguard.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.shared.AuditHelper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -54,7 +54,7 @@ class TransactionalOutboxService implements OutboxPublisher {
         if (payload instanceof String jsonString) {
             try {
                 return objectMapper.readTree(jsonString);
-            } catch (JsonProcessingException ex) {
+            } catch (JacksonException ex) {
                 throw new IllegalStateException("Invalid JSON payload for event " + eventType, ex);
             }
         }

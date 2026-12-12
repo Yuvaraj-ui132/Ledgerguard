@@ -1,8 +1,6 @@
 package com.ledgerguard.ingestion;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.ledger.AccountType;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;
@@ -484,9 +482,7 @@ class IngestionRbacAndDevLockCommit66Test {
 
         @Bean
         ObjectMapper objectMapper() {
-            return new ObjectMapper()
-                    .registerModule(new JavaTimeModule())
-                    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+            return new ObjectMapper();
         }
 
         @Bean

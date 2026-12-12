@@ -1,8 +1,6 @@
 package com.ledgerguard.shared;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,9 +36,7 @@ class DevAuthControllerTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        objectMapper = new ObjectMapper();
         jwtTokenService = new JwtTokenService(TEST_SECRET, "ledgerguard", objectMapper);
         jwtAuthenticationFilter = new JwtAuthenticationFilter(jwtTokenService);
         DevAuthController controller = new DevAuthController(jwtTokenService, new AuditHelper());

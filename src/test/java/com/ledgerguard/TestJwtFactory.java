@@ -1,6 +1,6 @@
 package com.ledgerguard;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.shared.JwtTokenService;
 
 import java.util.List;

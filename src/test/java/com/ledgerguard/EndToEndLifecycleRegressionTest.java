@@ -1,9 +1,7 @@
 package com.ledgerguard;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.LedgerFacade;
@@ -519,9 +517,7 @@ class EndToEndLifecycleRegressionTest {
 
         @Bean
         ObjectMapper objectMapper() {
-            return new ObjectMapper()
-                    .registerModule(new JavaTimeModule())
-                    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+            return new ObjectMapper();
         }
 
         @Bean

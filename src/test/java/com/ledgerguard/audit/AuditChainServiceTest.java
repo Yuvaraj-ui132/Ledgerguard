@@ -1,8 +1,6 @@
 package com.ledgerguard.audit;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.shared.AuditHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,9 +44,7 @@ class AuditChainServiceTest {
         repository = mock(AuditChainEventRepository.class);
         trialBalanceProvider = mock(TrialBalanceProvider.class);
         jdbcTemplate = mock(JdbcTemplate.class);
-        objectMapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        objectMapper = new ObjectMapper();
         auditHelper = new AuditHelper();
         service = new AuditChainService(
                 repository,

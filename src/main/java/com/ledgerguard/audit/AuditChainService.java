@@ -1,10 +1,10 @@
 package com.ledgerguard.audit;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.ledgerguard.shared.AuditHelper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -331,7 +331,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
     private JsonNode canonicalize(JsonNode node) {
         if (node.isObject()) {
             TreeMap<String, JsonNode> sorted = new TreeMap<>();
-            node.fields().forEachRemaining(entry -> sorted.put(entry.getKey(), canonicalize(entry.getValue())));
+            node.properties().forEach(entry -> sorted.put(entry.getKey(), canonicalize(entry.getValue())));
             ObjectNode result = objectMapper.createObjectNode();
             sorted.forEach(result::set);
             return result;
@@ -349,7 +349,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
     private String sha256Hex(JsonNode canonicalNode) {
         try {
             return sha256Bytes(objectMapper.writeValueAsBytes(canonicalNode));
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to canonicalize audit payload", ex);
         }
     }

@@ -13,7 +13,7 @@ import com.ledgerguard.triage.BreakTriageProposalView;
 import com.ledgerguard.triage.TriageFacade;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
@@ -199,7 +199,7 @@ class AuditChainTamperIT {
                 .getResponse()
                 .getContentAsString();
 
-        String approvalId = new com.fasterxml.jackson.databind.ObjectMapper()
+        String approvalId = new tools.jackson.databind.ObjectMapper()
                 .readTree(approvalBody)
                 .get("id")
                 .asText();
