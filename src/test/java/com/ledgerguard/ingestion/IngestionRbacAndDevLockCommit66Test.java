@@ -308,6 +308,95 @@ class IngestionRbacAndDevLockCommit66Test {
     }
 
     @Test
+    void enforcesStrictPaymentDebitCreditAccountAllowlistEvenForAdmin() throws Exception {
+        UUID assetId = UUID.randomUUID();
+        UUID liabilityId = UUID.randomUUID();
+        UUID revenueId = UUID.randomUUID();
+        UUID expenseId = UUID.randomUUID();
+        UUID equityId = UUID.randomUUID();
+        UUID journalId = UUID.randomUUID();
+
+        when(ledgerFacade.getAccount(assetId)).thenReturn(new AccountView(
+                assetId, "ALW-AST", "Clearing Asset", AccountType.ASSET, "INR", 100_000L, false, Instant.now()));
+        when(ledgerFacade.getAccount(liabilityId)).thenReturn(new AccountView(
+                liabilityId, "ALW-LIAB", "Merchant Payable", AccountType.LIABILITY, "INR", 0L, false, Instant.now()));
+        when(ledgerFacade.getAccount(revenueId)).thenReturn(new AccountView(
+                revenueId, "ALW-REV", "Fee Revenue", AccountType.REVENUE, "INR", 0L, false, Instant.now()));
+        when(ledgerFacade.getAccount(expenseId)).thenReturn(new AccountView(
+                expenseId, "ALW-EXP", "Gateway Fee Expense", AccountType.EXPENSE, "INR", 0L, false, Instant.now()));
+        when(ledgerFacade.getAccount(equityId)).thenReturn(new AccountView(
+                equityId, "ALW-EQ", "Owner Equity", AccountType.EQUITY, "INR", 0L, false, Instant.now()));
+        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
+                journalId, "PAY-REV-OK", EntryType.PAYMENT, Instant.now(), List.of()
+        ));
+
+        String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
+
+        // Forbidden debits for ADMIN on PAYMENT: REVENUE, EXPENSE, EQUITY -> 422
+        for (UUID forbiddenDebitId : List.of(revenueId, expenseId, equityId)) {
+            mockMvc.perform(post("/api/v1/journals")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                            .header("Idempotency-Key", "adm-bad-dr-" + forbiddenDebitId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "referenceId": "BAD-DR-%s",
+                                      "description": "Disallowed PAYMENT debit account type",
+                                      "entryType": "PAYMENT",
+                                      "postings": [
+                                        {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                        {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                      ]
+                                    }
+                                    """.formatted(forbiddenDebitId, forbiddenDebitId, liabilityId)))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.status").value(422));
+        }
+
+        // Forbidden credits for ADMIN on PAYMENT: EQUITY, EXPENSE -> 422
+        for (UUID forbiddenCreditId : List.of(equityId, expenseId)) {
+            mockMvc.perform(post("/api/v1/journals")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                            .header("Idempotency-Key", "adm-bad-cr-" + forbiddenCreditId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "referenceId": "BAD-CR-%s",
+                                      "description": "Disallowed PAYMENT credit account type",
+                                      "entryType": "PAYMENT",
+                                      "postings": [
+                                        {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                        {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                      ]
+                                    }
+                                    """.formatted(forbiddenCreditId, assetId, forbiddenCreditId)))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.status").value(422));
+        }
+
+        verify(ledgerFacade, org.mockito.Mockito.never()).postJournalEntry(any(PostJournalCommand.class));
+
+        // Valid ADMIN PAYMENT: DEBIT ASSET -> CREDIT REVENUE -> 201 Created
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .header("Idempotency-Key", "adm-ok-rev-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-REV-OK",
+                                  "description": "Gateway fee revenue capture",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(assetId, revenueId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryType").value("PAYMENT"));
+    }
+
+    @Test
     void ingestionRoleCannotCreateAccountsOrOverdraftsWhileMakerCheckerAdminCan() throws Exception {
         String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
         String makerToken = jwtTokenService.issueToken("ops.alice", List.of("OPS_MAKER"), 3600L);

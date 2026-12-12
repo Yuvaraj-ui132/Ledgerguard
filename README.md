@@ -51,8 +51,8 @@ graph TD
 | Module | Responsibility | Flyway Migrations |
 | :--- | :--- | :--- |
 | `shared` | `OPEN` kernel: constant-time HMAC-SHA256 JWT validation, fail-closed distinct secret checks, strict CSP (`script-src 'self'`), `ApiRateLimitFilter` (`300 req/min`), opt-in CORS & `dev-auth-enabled`, `CorrelationIdFilter`, RFC 9457 `GlobalExceptionHandler`, `LedgerGuardMetrics`, profile-gated `OpenApiConfig` | — |
-| `ledger` | Chart of accounts, single-currency `POSTED` & contra-entry `REVERSAL` journals, canonical ascending UUID row locking, two-person self-reversal guard, DB immutability triggers (`V13`), trial balance snapshot SPI | `V1`, `V2`, `V6`, `V8`, `V10`, `V11`, `V13` |
-| `ingestion` | Idempotent `/api/v1/accounts` (`OPS_MAKER`/`OPS_CHECKER`/`ADMIN`), `/journals` (strict `EntryType.PAYMENT` only; `INGESTION` blocked from `EQUITY`), `/journals/{id}/reverse`, `/payments` with SHA-256 canonical payload locking (`201` replay / `409` drift) | `V1`, `V13` |
+| `ledger` | Chart of accounts, single-currency `POSTED` & contra-entry `REVERSAL` journals, canonical ascending UUID row locking, two-person self-reversal guard, payment account-type allowlists (`DEBIT`: `ASSET`/`LIABILITY`, `CREDIT`: `ASSET`/`LIABILITY`/`REVENUE`), DB immutability triggers (`V13`) & `EQUITY` schema (`V14`), trial balance snapshot SPI | `V1`, `V2`, `V6`, `V8`, `V10`, `V11`, `V13`, `V14` |
+| `ingestion` | Idempotent `/api/v1/accounts` (`OPS_MAKER`/`OPS_CHECKER`/`ADMIN`), `/journals` (strict `EntryType.PAYMENT` only), `/journals/{id}/reverse`, `/payments` with SHA-256 canonical payload locking (`201` replay / `409` drift) & strict payment account-type allowlists across all roles | `V1`, `V14` |
 | `outbox` | `Propagation.MANDATORY` domain event persistence, `FOR UPDATE SKIP LOCKED` relay (`InMemoryOutboxTransport` / `KafkaOutboxTransport`), idempotent inbox consumer, poison-pill isolation, `ADMIN` DLQ replay | `V1`, `V7`, `V10` |
 | `reconciliation` | Settlement CSV/JSON batch ingestion (`file_sha256` dedup, `5,000`-row CSV / `1,000`-item JSON caps, formula-injection guard, `V12` single-claim uniqueness), `200 bps + 200p` Pass 2 matcher, `RECONCILIATION_BATCH_UPLOADED` audit events | `V3`, `V10`, `V12` |
 | `triage` | Zero-PII prompt, `@Tool`, & `pgvector` redaction (`PiiRedactor`: email, UPI w/ punctuation/hyphens, case-insensitive PAN, Aadhaar, Amex/10–19-digit cards + `TriageInvestigationTools`), HNSW cosine memory, 5 policy guardrails | `V4`, `V9` |
@@ -67,8 +67,8 @@ graph TD
 
 ## Core Financial & Security Invariants
 
-1. **Integer Paise, Single-Currency & DB Immutability Triggers (`V1`, `V2`, `V11`, `V13`):** All monetary values are stored and calculated exclusively in integer minor units (`BIGINT` paise, zero floating-point types in financial paths). Deferred constraint triggers verify both `SUM(DEBIT) == SUM(CREDIT)` (`trg_enforce_journal_entry_balance`) and strict currency consistency (`trg_enforce_journal_currency_consistency`), while `V13` safely deduplicates legacy case-colliding references, permits `AccountType.EQUITY`, enforces `LOWER(reference_id)` uniqueness, unconditionally blocks `journal_postings` mutation/truncation, and restricts `journal_entries` updates to `POSTED -> REVERSED`.
-2. **Deadlock-Free Concurrency, Role Boundaries & Two-Person Separation (`V6`, `V8`):** Multi-account journal postings acquire `PESSIMISTIC_WRITE` row locks sorted in canonical ascending `UUID` order (verified deadlock-free under 100 concurrent threads in `ConcurrentDeadlockStressIT`). `POST /api/v1/journals` is restricted strictly to `EntryType.PAYMENT` even for `ADMIN` (`422`), `INGESTION` callers cannot touch `AccountType.EQUITY` capital accounts (`422`), self-reversal by the creating actor is blocked (`422`), and reversals require `OPS_CHECKER`, `SENIOR_CHECKER`, or `ADMIN` (`INGESTION` cannot create accounts or reverse entries).
+1. **Integer Paise, Single-Currency & DB Immutability Triggers (`V1`, `V2`, `V11`, `V13`, `V14`):** All monetary values are stored and calculated exclusively in integer minor units (`BIGINT` paise, zero floating-point types in financial paths). Deferred constraint triggers verify both `SUM(DEBIT) == SUM(CREDIT)` (`trg_enforce_journal_entry_balance`) and strict currency consistency (`trg_enforce_journal_currency_consistency`), `V13` preserves its immutable checksum blocking `journal_postings` mutation/truncation and restricting `journal_entries` updates to `POSTED -> REVERSED`, and `V14` adds `AccountType.EQUITY` check support alongside idempotent pre-index case-colliding `reference_id` disambiguation (`uq_journal_entries_reference_id_lower`).
+2. **Deadlock-Free Concurrency, Role Boundaries, Payment Allowlists & Two-Person Separation (`V6`, `V8`):** Multi-account journal postings acquire `PESSIMISTIC_WRITE` row locks sorted in canonical ascending `UUID` order (verified deadlock-free under 100 concurrent threads in `ConcurrentDeadlockStressIT`). `POST /api/v1/journals` is restricted strictly to `EntryType.PAYMENT` even for `ADMIN` (`422`), `PAYMENT` entries enforce strict account-type allowlists across **all** roles (`DEBIT`: `ASSET`/`LIABILITY` only; `CREDIT`: `ASSET`/`LIABILITY`/`REVENUE` only — `422` on violations), self-reversal by the creating actor is blocked (`422`), and reversals require `OPS_CHECKER`, `SENIOR_CHECKER`, or `ADMIN` (`INGESTION` cannot create accounts or reverse entries).
 3. **SHA-256 Payload-Bound `Idempotency-Key`:** State-mutating ingestion routes canonicalize JSON requests into a deterministic SHA-256 digest and lock the key row (`INSERT ... ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE`), returning the cached `201` response on identical retries or `409 Conflict` on payload drift.
 4. **Transactional Outbox (`SKIP LOCKED`) & DLQ Recovery (`V1`, `V7`):** Domain events commit atomically with ledger/reconciliation mutations, relay asynchronously in batches of 50 with exponential backoff, deduplicate consumers via `processed_inbox_events`, and isolate exhausted failures (`DEAD_LETTER`) for audited `ADMIN` replay.
 5. **3-Pass Settlement Reconciliation, Conservative Tolerance & Injection Defense (`V3`, `V12`, `SettlementCsvParser`):** Matches settlement batches sequentially across exact reference (`1.0000`), conservative gateway MDR tolerance (`0.9500`, tightened to `200` bps + `200` paise / `2% + ₹2.00`), and exact delimited token/amount narration (`0.8500`) — requiring matching currency across all passes (`V12` partial unique index prevents concurrent journal double-claims). Rejects `> 5,000` CSV rows, `> 1,000` JSON items, `> 2MB` multipart uploads, and spreadsheet formula prefixes (`=`, `+`, `@`, `\t`, `\r`).
@@ -99,14 +99,14 @@ docker compose up --build
 
 ### 2. Automated Verification Suites
 
-**Fast non-Docker suite** (**102 tests across 36 `*Test`/`*Tests` classes**, including Spring Modulith boundary verification, zero-XSS CSP + `data-*` delegated console verification, distinct fail-closed `JWT_SECRET` & `AUDIT_HMAC_SECRET` startup checks, opt-in `dev-auth-enabled` & Swagger prod lockouts, strict `PAYMENT`-only journal & non-`EQUITY` `INGESTION` guards, keyed HMAC-SHA256 audit chain & paged integrity checks, API rate limiting, CSV/JSON/tolerance/currency/V13 boundaries, expanded UPI/PAN/19-digit PII redaction & AI guardrails, two-person Maker-Checker escalation, Compose/CI checks, and full E2E lifecycle regression):
+**Fast non-Docker suite** (**107 tests across 37 `*Test`/`*Tests` classes**, including Spring Modulith boundary verification, zero-XSS CSP + `data-*` delegated console verification, distinct fail-closed `JWT_SECRET` & `AUDIT_HMAC_SECRET` startup checks, opt-in `dev-auth-enabled` & Swagger prod lockouts, strict `PAYMENT`-only journal & `DEBIT`/`CREDIT` payment account-type allowlist guards, keyed HMAC-SHA256 audit chain & paged integrity checks, API rate limiting, CSV/JSON/tolerance/currency/`V13`–`V14` boundaries, expanded UPI/PAN/19-digit PII redaction & AI guardrails, two-person Maker-Checker escalation, Compose/CI Trivy-SHA checks, and full E2E lifecycle regression):
 
 ```bash
 mvn test "-Dtest=*Test,*Tests" -B
 node --check src/main/resources/static/js/console.js
 ```
 
-**Full integration suite (requires Docker)** — adds all **10 Testcontainers `*IT` suites** exercising Flyway **`V1`–`V13`**, PostgreSQL `CONSTRAINT TRIGGER`s & immutability triggers, `pgvector` HNSW similarity, Kafka KRaft delivery/DLQ replay, 100-thread concurrency, 25-case AI red-team evals, and HMAC-SHA256 tamper/truncate protection:
+**Full integration suite (requires Docker)** — adds all **10 Testcontainers `*IT` suites** exercising Flyway **`V1`–`V14`**, PostgreSQL `CONSTRAINT TRIGGER`s & immutability triggers, `pgvector` HNSW similarity, Kafka KRaft delivery/DLQ replay, 100-thread concurrency, 25-case AI red-team evals, and HMAC-SHA256 tamper/truncate protection:
 
 ```bash
 mvn test -B
@@ -123,7 +123,7 @@ LedgerGuard embeds a zero-build, zero-CDN 4-tab **Operations & Audit Command Cen
 | `POST` | `/api/v1/accounts` | `OPS_MAKER`, `OPS_CHECKER`, `ADMIN` | Create ledger account (`403` for `INGESTION`) |
 | `GET` | `/api/v1/accounts`, `.../accounts/{id}` | `OPS_MAKER`, `OPS_CHECKER`, `SENIOR_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated accounts & live paise balances |
 | `POST` | `/api/v1/payments` | `INGESTION`, `ADMIN` | Idempotent 2-leg single-currency `PAYMENT` capture (`Idempotency-Key`) |
-| `POST` | `/api/v1/journals` | `INGESTION` (operational `ASSET`/`LIABILITY`/`REVENUE`/`EXPENSE`/`CLEARING` `PAYMENT` only), `ADMIN` (`PAYMENT` only; non-`PAYMENT` rejected `422`) | Idempotent balanced single-currency payment journal post |
+| `POST` | `/api/v1/journals` | `INGESTION`, `ADMIN` (`EntryType.PAYMENT` only; `DEBIT`: `ASSET`/`LIABILITY`, `CREDIT`: `ASSET`/`LIABILITY`/`REVENUE`) | Idempotent balanced single-currency payment journal post (`422` on non-`PAYMENT` or invalid account types) |
 | `POST` | `/api/v1/journals/{journalId}/reverse` | `OPS_CHECKER`, `SENIOR_CHECKER`, `ADMIN` | Immutable linked contra-entry reversal (`422` self-reversal guard) |
 | `GET` | `/api/v1/journals` | `OPS_MAKER`, `OPS_CHECKER`, `SENIOR_CHECKER`, `AUDITOR`, `ADMIN`, `INGESTION` | Paginated ledger journal entries & legs |
 | `POST` | `/api/v1/reconciliation/batches/upload`, `/batches` | `OPS_MAKER`, `ADMIN` | Upload CSV (`<= 5,000` rows) or JSON (`<= 1,000` items) batch (3-pass matcher + audit event) |
@@ -157,6 +157,15 @@ LedgerGuard ships with a hardened multi-stage [`Dockerfile`](Dockerfile) tuned f
 | `KAFKA_ENABLED` | `false` in `cloud` | Uses PostgreSQL-only `InMemoryOutboxTransport` + Admin DLQ replay when `false` |
 | `GEMINI_API_KEY` | Optional (`spring.ai.model.chat=none` by default) | Enables optional external LLM triage when paired with `LEDGERGUARD_TRIAGE_AI_ENABLED=true` |
 | `PORT` | `8080` | Dynamic HTTP bind port injected by Render/container runtime |
+
+---
+
+## Known Architectural Limitations (Single-Node Reference Scope)
+
+- **Single-Tenant Bearer JWT Auth:** Uses symmetric HMAC-SHA256 JWT tokens with optional sandbox dev minting (profile-gated + opt-in) rather than an external OIDC/SAML IdP with MFA or distributed token revocation/blocklists.
+- **Per-Instance In-Memory Rate Limiting & Global Idempotency Namespace:** `ApiRateLimitFilter` enforces per-node token buckets rather than Redis-backed cluster limits, and `Idempotency-Key` values share a global namespace across principals.
+- **Audit Chain Tail Truncation Visibility:** Keyed HMAC-SHA256 chaining plus `V11` database triggers detect mid-chain modifications, deletions, and sequence gaps; detecting full tail-row deletion across compromised DB backups requires external WORM/append-only log shipping.
+- **Governed Journal Ingestion Separation:** Direct non-payment entry types (`ADJUSTMENT`, `FEE`, `SETTLEMENT`, `REVERSAL`) are rejected (`422`) on `/api/v1/journals` and must flow through the Four-Eyes Maker-Checker approval queue or two-person reversal endpoint (documented in [`SECURITY.md`](SECURITY.md)).
 
 ---
 

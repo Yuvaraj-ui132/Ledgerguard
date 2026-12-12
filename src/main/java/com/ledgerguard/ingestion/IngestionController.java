@@ -81,8 +81,8 @@ class IngestionController {
                     "Direct " + request.entryType()
                             + " posting via /api/v1/journals is blocked; reversals require /api/v1/journals/{id}/reverse and adjustments/fees/settlements require Four-Eyes Maker-Checker /api/v1/approvals");
         }
-        validateIngestionPostings(request.postings().stream()
-                .map(CreateJournalRequest.PostingRequest::accountId)
+        validatePaymentPostings(request.postings().stream()
+                .map(p -> new PostingAccountSpec(p.accountId(), p.direction()))
                 .toList());
         PostJournalCommand command = new PostJournalCommand(
                 request.referenceId(),
@@ -113,7 +113,10 @@ class IngestionController {
     ResponseEntity<JsonNode> capturePayment(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody CapturePaymentRequest request) {
-        validateIngestionPostings(List.of(request.clearingAccountId(), request.sourceAccountId()));
+        validatePaymentPostings(List.of(
+                new PostingAccountSpec(request.clearingAccountId(), PostingDirection.DEBIT),
+                new PostingAccountSpec(request.sourceAccountId(), PostingDirection.CREDIT)
+        ));
         PostJournalCommand command = new PostJournalCommand(
                 request.referenceId(),
                 request.description(),
@@ -154,16 +157,28 @@ class IngestionController {
         );
     }
 
-    private void validateIngestionPostings(List<UUID> accountIds) {
-        if (hasAnyRole("ROLE_INGESTION") && !hasAnyRole("ROLE_ADMIN")) {
-            for (UUID accountId : accountIds.stream().distinct().toList()) {
-                AccountView account = ledgerFacade.getAccount(accountId);
-                if (account != null && account.accountType() == AccountType.EQUITY) {
+    private void validatePaymentPostings(List<PostingAccountSpec> postings) {
+        for (PostingAccountSpec posting : postings) {
+            AccountView account = ledgerFacade.getAccount(posting.accountId());
+            if (account == null) {
+                continue;
+            }
+            AccountType type = account.accountType();
+            if (posting.direction() == PostingDirection.DEBIT) {
+                if (type != AccountType.ASSET && type != AccountType.LIABILITY) {
                     throw new BusinessRuleViolationException(
-                            "INGESTION callers cannot post PAYMENT journals touching EQUITY capital accounts");
+                            "PAYMENT debit posting cannot target " + type + " account " + account.code()
+                                    + "; allowed debit account types are ASSET and LIABILITY");
                 }
+            } else if (type != AccountType.ASSET && type != AccountType.LIABILITY && type != AccountType.REVENUE) {
+                throw new BusinessRuleViolationException(
+                        "PAYMENT credit posting cannot target " + type + " account " + account.code()
+                                + "; allowed credit account types are ASSET, LIABILITY, and REVENUE");
             }
         }
+    }
+
+    private record PostingAccountSpec(UUID accountId, PostingDirection direction) {
     }
 
     private static boolean hasAnyRole(String... expectedRoles) {

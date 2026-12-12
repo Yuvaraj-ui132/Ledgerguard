@@ -154,7 +154,7 @@ class LedgerService implements LedgerFacade {
             throw new ConflictException("Journal entry with referenceId '" + command.referenceId() + "' already exists");
         }
 
-        LockedAccountsResult locked = lockAndApplyPostings(command.postings(), command.currency());
+        LockedAccountsResult locked = lockAndApplyPostings(command.postings(), command.currency(), command.entryType());
         List<AccountEntity> lockedAccounts = locked.accounts();
         String resolvedCurrency = locked.currency();
 
@@ -265,7 +265,7 @@ class LedgerService implements LedgerFacade {
                 ))
                 .toList();
 
-        LockedAccountsResult locked = lockAndApplyPostings(flippedPostings, originalCurrency);
+        LockedAccountsResult locked = lockAndApplyPostings(flippedPostings, originalCurrency, EntryType.REVERSAL);
         List<AccountEntity> lockedAccounts = locked.accounts();
 
         originalEntry.setStatus(JournalStatus.REVERSED);
@@ -455,7 +455,8 @@ class LedgerService implements LedgerFacade {
 
     private LockedAccountsResult lockAndApplyPostings(
             List<PostingCommand> postings,
-            String requestedJournalCurrency) {
+            String requestedJournalCurrency,
+            EntryType entryType) {
         // Canonical ascending UUID lock order prevents circular wait deadlocks under concurrency.
         List<UUID> sortedAccountIds = postings.stream()
                 .map(PostingCommand::accountId)
@@ -476,6 +477,9 @@ class LedgerService implements LedgerFacade {
         String resolvedCurrency = normalizeOptionalCurrency(requestedJournalCurrency);
         for (PostingCommand posting : postings) {
             AccountEntity account = accountsById.get(posting.accountId());
+            if (entryType == EntryType.PAYMENT) {
+                validatePaymentAccountType(posting.direction(), account);
+            }
             String accountCurrency = normalizeCurrency(account.getCurrency());
             String postingCurrency = normalizeOptionalCurrency(posting.currency());
             if (postingCurrency != null && !postingCurrency.equals(accountCurrency)) {
@@ -511,6 +515,23 @@ class LedgerService implements LedgerFacade {
             account.setBalancePaise(updatedBalance);
         }
         return new LockedAccountsResult(lockedAccounts, resolvedCurrency);
+    }
+
+    private void validatePaymentAccountType(PostingDirection direction, AccountEntity account) {
+        AccountType type = account.getAccountType();
+        if (direction == PostingDirection.DEBIT) {
+            if (type != AccountType.ASSET && type != AccountType.LIABILITY) {
+                throw new BusinessRuleViolationException(
+                        "PAYMENT debit posting cannot target " + type + " account " + account.getCode()
+                                + "; allowed debit account types are ASSET and LIABILITY");
+            }
+        } else {
+            if (type != AccountType.ASSET && type != AccountType.LIABILITY && type != AccountType.REVENUE) {
+                throw new BusinessRuleViolationException(
+                        "PAYMENT credit posting cannot target " + type + " account " + account.getCode()
+                                + "; allowed credit account types are ASSET, LIABILITY, and REVENUE");
+            }
+        }
     }
 
     private record LockedAccountsResult(List<AccountEntity> accounts, String currency) {

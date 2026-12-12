@@ -25,7 +25,8 @@ class Commit70HardeningTest {
 
         String ciYaml = Files.readString(Path.of(".github/workflows/ci.yml"));
         assertThat(ciYaml)
-                .contains("aquasecurity/trivy-action@v0.35.0")
+                .contains("aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1")
+                .containsPattern("aquasecurity/trivy-action@[0-9a-f]{40}")
                 .contains("severity: 'HIGH,CRITICAL'")
                 .contains("exit-code: '1'");
     }

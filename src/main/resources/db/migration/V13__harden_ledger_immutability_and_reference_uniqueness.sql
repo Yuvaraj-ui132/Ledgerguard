@@ -1,30 +1,6 @@
--- LedgerGuard V13: Enforce Append-Only Ledger Postings, Immutable Journal History, Equity Type Support, and Case-Insensitive Reference Uniqueness
+-- LedgerGuard V13: Enforce Append-Only Ledger Postings, Immutable Journal History, and Case-Insensitive Reference Uniqueness
 
--- 0. Permit EQUITY account classification alongside operational account types
-ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_account_type_check;
-ALTER TABLE accounts ADD CONSTRAINT accounts_account_type_check
-    CHECK (account_type IN ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE', 'CLEARING'));
-
--- 1. Safely disambiguate any legacy case-colliding reference_id values before creating unique lowercased index
-DO $$
-BEGIN
-    WITH ranked AS (
-        SELECT id,
-               reference_id,
-               ROW_NUMBER() OVER (
-                   PARTITION BY LOWER(reference_id)
-                   ORDER BY created_at ASC, id ASC
-               ) AS rn
-        FROM journal_entries
-    )
-    UPDATE journal_entries je
-    SET reference_id = LEFT(je.reference_id, 119) || '-' || LEFT(je.id::text, 8)
-    FROM ranked r
-    WHERE je.id = r.id
-      AND r.rn > 1;
-END $$;
-
--- 2. Enforce case-insensitive uniqueness on journal_entries.reference_id
+-- 1. Enforce case-insensitive uniqueness on journal_entries.reference_id
 CREATE UNIQUE INDEX uq_journal_entries_reference_id_lower
     ON journal_entries (LOWER(reference_id));
 

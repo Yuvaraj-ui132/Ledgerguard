@@ -186,7 +186,7 @@ class IdempotencyAndOutboxIT {
         AccountView clearingAccount = ledgerFacade.createAccount(
                 "CLR-OV-" + UUID.randomUUID().toString().substring(0, 8),
                 "Gateway Clearing",
-                AccountType.CLEARING,
+                AccountType.LIABILITY,
                 "INR"
         );
 
