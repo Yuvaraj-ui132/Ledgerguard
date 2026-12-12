@@ -1,6 +1,7 @@
 package com.ledgerguard.ingestion;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ledgerguard.ledger.AccountType;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.LedgerFacade;
@@ -71,14 +72,18 @@ class IngestionController {
     ResponseEntity<JsonNode> postJournal(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody CreateJournalRequest request) {
-        if (request.entryType() != EntryType.PAYMENT && !hasAnyRole("ROLE_ADMIN")) {
-            throw new AccessDeniedException(
-                    "Only ADMIN may directly post non-PAYMENT entryType " + request.entryType());
-        }
-        if (request.entryType() == EntryType.ADJUSTMENT) {
+        if (request.entryType() != EntryType.PAYMENT) {
+            if (!hasAnyRole("ROLE_ADMIN") && hasAnyRole("ROLE_INGESTION")) {
+                throw new AccessDeniedException(
+                        "INGESTION principals may only post PAYMENT journals via /api/v1/journals");
+            }
             throw new BusinessRuleViolationException(
-                    "Direct ADJUSTMENT posting via /api/v1/journals is blocked; adjustments require Four-Eyes Maker-Checker /api/v1/approvals");
+                    "Direct " + request.entryType()
+                            + " posting via /api/v1/journals is blocked; reversals require /api/v1/journals/{id}/reverse and adjustments/fees/settlements require Four-Eyes Maker-Checker /api/v1/approvals");
         }
+        validateIngestionPostings(request.postings().stream()
+                .map(CreateJournalRequest.PostingRequest::accountId)
+                .toList());
         PostJournalCommand command = new PostJournalCommand(
                 request.referenceId(),
                 request.description(),
@@ -108,6 +113,7 @@ class IngestionController {
     ResponseEntity<JsonNode> capturePayment(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody CapturePaymentRequest request) {
+        validateIngestionPostings(List.of(request.clearingAccountId(), request.sourceAccountId()));
         PostJournalCommand command = new PostJournalCommand(
                 request.referenceId(),
                 request.description(),
@@ -146,6 +152,18 @@ class IngestionController {
                 Map.of("journalId", journalId, "reason", request.reason().trim()),
                 () -> ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey)
         );
+    }
+
+    private void validateIngestionPostings(List<UUID> accountIds) {
+        if (hasAnyRole("ROLE_INGESTION") && !hasAnyRole("ROLE_ADMIN")) {
+            for (UUID accountId : accountIds.stream().distinct().toList()) {
+                AccountView account = ledgerFacade.getAccount(accountId);
+                if (account != null && account.accountType() == AccountType.EQUITY) {
+                    throw new BusinessRuleViolationException(
+                            "INGESTION callers cannot post PAYMENT journals touching EQUITY capital accounts");
+                }
+            }
+        }
     }
 
     private static boolean hasAnyRole(String... expectedRoles) {

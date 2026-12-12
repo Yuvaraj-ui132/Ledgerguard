@@ -22,6 +22,7 @@ class LedgerTrialBalanceProvider implements TrialBalanceProvider {
         long liabilities = 0L;
         long revenue = 0L;
         long expenses = 0L;
+        long equity = 0L;
         long clearing = 0L;
 
         for (AccountEntity account : accounts) {
@@ -30,6 +31,7 @@ class LedgerTrialBalanceProvider implements TrialBalanceProvider {
                 case LIABILITY -> liabilities = Math.addExact(liabilities, account.getBalancePaise());
                 case REVENUE -> revenue = Math.addExact(revenue, account.getBalancePaise());
                 case EXPENSE -> expenses = Math.addExact(expenses, account.getBalancePaise());
+                case EQUITY -> equity = Math.addExact(equity, account.getBalancePaise());
                 case CLEARING -> clearing = Math.addExact(clearing, account.getBalancePaise());
             }
         }
@@ -40,7 +42,7 @@ class LedgerTrialBalanceProvider implements TrialBalanceProvider {
                 liabilities,
                 revenue,
                 expenses,
-                0L,
+                equity,
                 clearing
         );
     }

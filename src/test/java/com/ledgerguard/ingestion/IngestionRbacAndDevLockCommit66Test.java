@@ -184,48 +184,28 @@ class IngestionRbacAndDevLockCommit66Test {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422));
 
-        // 5. Direct ADJUSTMENT posting via /api/v1/journals is blocked even for ADMIN -> 422 (must use Four-Eyes Maker-Checker)
+        // 5. Direct non-PAYMENT entryType posting via /api/v1/journals is blocked even for ADMIN -> 422
         reset(ledgerFacade);
-        mockMvc.perform(post("/api/v1/journals")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .header("Idempotency-Key", "adj-admin-1")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "referenceId": "ADJ-ADMIN-1",
-                                  "description": "Direct adjustment bypass attempt",
-                                  "entryType": "ADJUSTMENT",
-                                  "postings": [
-                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
-                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
-                                  ]
-                                }
-                                """.formatted(debitAccountId, creditAccountId)))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.status").value(422));
+        for (String blockedType : List.of("ADJUSTMENT", "REVERSAL", "SETTLEMENT", "FEE")) {
+            mockMvc.perform(post("/api/v1/journals")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                            .header("Idempotency-Key", "blocked-admin-" + blockedType)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "referenceId": "BLOCKED-ADMIN-%s",
+                                      "description": "Direct non-payment bypass attempt",
+                                      "entryType": "%s",
+                                      "postings": [
+                                        {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                        {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                      ]
+                                    }
+                                    """.formatted(blockedType, blockedType, debitAccountId, creditAccountId)))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.status").value(422));
+        }
         verifyNoInteractions(ledgerFacade);
-
-        // ADMIN can still post EntryType.FEE directly -> 201 Created
-        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
-                journalId, "FEE-ADMIN-1", EntryType.FEE, Instant.now(), List.of()
-        ));
-        mockMvc.perform(post("/api/v1/journals")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .header("Idempotency-Key", "fee-admin-1")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "referenceId": "FEE-ADMIN-1",
-                                  "description": "Admin gateway fee",
-                                  "entryType": "FEE",
-                                  "postings": [
-                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
-                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
-                                  ]
-                                }
-                                """.formatted(debitAccountId, creditAccountId)))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.entryType").value("FEE"));
 
         // 6. OPS_CHECKER and SENIOR_CHECKER can call /reverse -> 201 Created
         when(ledgerFacade.reverseJournal(any(UUID.class), anyString(), anyString()))
@@ -245,6 +225,85 @@ class IngestionRbacAndDevLockCommit66Test {
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.entryType").value("REVERSAL"));
         }
+    }
+
+    @Test
+    void ingestionRoleBlockedFromEquityCapitalAccountsWhileOperationalPaymentPostingsSucceed() throws Exception {
+        UUID assetAccountId = UUID.randomUUID();
+        UUID liabilityAccountId = UUID.randomUUID();
+        UUID equityAccountId = UUID.randomUUID();
+        UUID journalId = UUID.randomUUID();
+
+        when(ledgerFacade.getAccount(assetAccountId)).thenReturn(new AccountView(
+                assetAccountId, "OP-ASSET", "Settlement Asset", AccountType.ASSET, "INR", 0L, false, Instant.now()
+        ));
+        when(ledgerFacade.getAccount(liabilityAccountId)).thenReturn(new AccountView(
+                liabilityAccountId, "OP-LIAB", "Merchant Payable", AccountType.LIABILITY, "INR", 0L, false, Instant.now()
+        ));
+        when(ledgerFacade.getAccount(equityAccountId)).thenReturn(new AccountView(
+                equityAccountId, "SYS-EQUITY", "Owner Capital Equity", AccountType.EQUITY, "INR", 0L, false, Instant.now()
+        ));
+        when(ledgerFacade.postJournalEntry(any(PostJournalCommand.class))).thenReturn(new PostedJournalResult(
+                journalId, "PAY-OP-1", EntryType.PAYMENT, Instant.now(), List.of()
+        ));
+
+        String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+
+        // INGESTION touching EQUITY on /api/v1/journals -> 422
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "ing-equity-journal-422")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-EQUITY-1",
+                                  "description": "Unauthorized capital touch",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(assetAccountId, equityAccountId)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
+        // INGESTION touching EQUITY on /api/v1/payments -> 422
+        mockMvc.perform(post("/api/v1/payments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "ing-equity-pay-422")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "CAP-EQUITY-1",
+                                  "sourceAccountId": "%s",
+                                  "clearingAccountId": "%s",
+                                  "amountPaise": 5000,
+                                  "description": "Unauthorized capital capture"
+                                }
+                                """.formatted(equityAccountId, assetAccountId)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
+        // Operational ASSET/LIABILITY payment succeeds -> 201 Created
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "ing-op-ok-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-OP-1",
+                                  "description": "Operational payment capture",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(assetAccountId, liabilityAccountId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryType").value("PAYMENT"));
+
         verify(ledgerFacade).postJournalEntry(any(PostJournalCommand.class));
     }
 

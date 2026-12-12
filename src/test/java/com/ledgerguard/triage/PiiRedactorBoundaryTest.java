@@ -43,4 +43,18 @@ class PiiRedactorBoundaryTest {
         String systemTag = "BATCH@100 / STEP@2";
         assertThat(redactor.redact(systemTag)).isEqualTo(systemTag);
     }
+
+    @Test
+    void redactsTrailingPunctuationUpiHyphenDelimitedUpiAnd17To19DigitAccountNumbers() {
+        String raw = "paid to ravi@okaxis. Ref UPI-ravi@okaxis-REF12 Account 1234567890123456789";
+
+        String sanitized = redactor.redact(raw);
+
+        assertThat(sanitized)
+                .doesNotContain("ravi@okaxis")
+                .doesNotContain("1234567890123456789")
+                .contains("paid to [REDACTED_UPI].")
+                .contains("[REDACTED_UPI]-REF12")
+                .contains("Account [REDACTED_NUMBER]");
+    }
 }

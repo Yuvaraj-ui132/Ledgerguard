@@ -48,6 +48,16 @@ jobs:
       - name: Full Maven & Testcontainers Suite
         run: mvn test -B
 
+      - name: Trivy Filesystem Vulnerability Scan
+        uses: aquasecurity/trivy-action@v0.35.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+          exit-code: '1'
+
       - name: Publish Test Report Artifact on Failure
         if: failure()
         uses: actions/upload-artifact@v4

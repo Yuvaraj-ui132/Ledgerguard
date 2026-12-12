@@ -7,6 +7,7 @@ public enum AccountType {
     ASSET(true),
     EXPENSE(true),
     LIABILITY(false),
+    EQUITY(false),
     REVENUE(false),
     CLEARING(false);
 
