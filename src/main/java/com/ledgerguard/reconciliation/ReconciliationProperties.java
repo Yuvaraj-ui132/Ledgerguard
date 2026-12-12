@@ -13,6 +13,6 @@ class ReconciliationProperties {
 
     private long searchWindowHours = 72;
     private long fuzzyWindowHours = 48;
-    private long feeToleranceBps = 300;
-    private long feeBufferPaise = 500;
+    private long feeToleranceBps = 200;
+    private long feeBufferPaise = 200;
 }

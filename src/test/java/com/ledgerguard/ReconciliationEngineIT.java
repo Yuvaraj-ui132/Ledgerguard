@@ -102,7 +102,7 @@ class ReconciliationEngineIT {
         String csvContent = String.join("\n",
                 "external_reference,settled_amount_paise,reported_fee_paise,currency,settled_at,raw_narration",
                 "PAY-1001,50000,0,INR," + baseTime.plus(1, ChronoUnit.HOURS) + ",\"UPI/SETTLE/PAY-1001\"",
-                "PAY-1002,97640,2360,INR," + baseTime.plus(2, ChronoUnit.HOURS) + ",\"PG/SETTLE/PAY-1002/MDR+GST\"",
+                "PAY-1002,98230,1770,INR," + baseTime.plus(2, ChronoUnit.HOURS) + ",\"PG/SETTLE/PAY-1002/MDR+GST\"",
                 "UTR-99887766,75000,0,INR," + baseTime.plus(26, ChronoUnit.HOURS) + ",\"UPI/SETTLE/PAY-1003/HDFC\"",
                 "PAY-1004,150000,0,INR," + baseTime.plus(3, ChronoUnit.HOURS) + ",\"PG/SHORT/PAY-1004\"",
                 "PAY-GHOST-999,30000,0,INR," + baseTime.plus(4, ChronoUnit.HOURS) + ",\"UNKNOWN/SETTLE/PAY-GHOST-999\""

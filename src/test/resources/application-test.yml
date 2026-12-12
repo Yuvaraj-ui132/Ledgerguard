@@ -27,6 +27,12 @@ ledgerguard:
     jwt-issuer: ledgerguard
     audit-hmac-secret: ledgerguard-test-audit-hmac-sha256-secret-key-at-least-32-bytes
     dev-auth-enabled: true
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
   outbox:
     enabled: false
     kafka-enabled: false

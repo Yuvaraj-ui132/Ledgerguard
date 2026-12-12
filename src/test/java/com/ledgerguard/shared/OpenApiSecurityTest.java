@@ -25,6 +25,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(
         classes = OpenApiSecurityTest.OpenApiTestApp.class,
         properties = {
+                "springdoc.api-docs.enabled=true",
+                "springdoc.swagger-ui.enabled=true",
                 "springdoc.swagger-ui.path=/swagger-ui.html",
                 "springdoc.swagger-ui.operations-sorter=alpha",
                 "spring.ai.model.chat=none"

@@ -5,3 +5,9 @@ ledgerguard:
     jwt-secret: ${JWT_SECRET:${LEDGERGUARD_SECURITY_JWT_SECRET:${LEDGERGUARD_JWT_SECRET:ledgerguard-local-jwt-hmac-sha256-secret-key-min-32-bytes}}}
     audit-hmac-secret: ${AUDIT_HMAC_SECRET:${LEDGERGUARD_AUDIT_HMAC_SECRET:ledgerguard-local-audit-hmac-sha256-secret-key-min-32-bytes}}
     dev-auth-enabled: ${LEDGERGUARD_DEV_AUTH_ENABLED:false}
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true

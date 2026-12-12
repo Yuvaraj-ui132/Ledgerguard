@@ -59,7 +59,10 @@ management:
       application: ledgerguard
 
 springdoc:
+  api-docs:
+    enabled: false
   swagger-ui:
+    enabled: false
     path: /swagger-ui.html
     operations-sorter: alpha
 
@@ -78,7 +81,7 @@ ledgerguard:
   reconciliation:
     search-window-hours: 72
     fuzzy-window-hours: 48
-    fee-tolerance-bps: 300
-    fee-buffer-paise: 500
+    fee-tolerance-bps: 200
+    fee-buffer-paise: 200
   triage:
     ai-enabled: ${LEDGERGUARD_TRIAGE_AI_ENABLED:false}
