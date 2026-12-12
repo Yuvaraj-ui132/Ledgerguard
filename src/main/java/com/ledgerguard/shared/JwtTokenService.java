@@ -2,7 +2,10 @@ package com.ledgerguard.shared;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
@@ -16,8 +19,10 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Stateless HMAC-SHA256 JWT issuer and verifier requiring no external IdP.
@@ -28,6 +33,15 @@ public class JwtTokenService {
     private static final String HMAC_ALG = "HmacSHA256";
     private static final Base64.Encoder BASE64_URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder BASE64_URL_DECODER = Base64.getUrlDecoder();
+    private static final Set<String> KNOWN_PLACEHOLDER_SECRETS = Set.of(
+            "ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes",
+            "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes",
+            "replace-with-at-least-32-char-base64-or-hex-secret",
+            "changeme",
+            "secret",
+            "dev-secret",
+            "default-secret"
+    );
 
     private final byte[] secretBytes;
     private final String expectedIssuer;
@@ -35,15 +49,40 @@ public class JwtTokenService {
     private final Clock clock = Clock.systemUTC();
 
     public JwtTokenService(
+            String jwtSecret,
+            String expectedIssuer,
+            ObjectMapper objectMapper) {
+        this(jwtSecret, expectedIssuer, objectMapper, null);
+    }
+
+    @Autowired
+    public JwtTokenService(
             @Value("${ledgerguard.security.jwt-secret}") String jwtSecret,
             @Value("${ledgerguard.security.jwt-issuer:ledgerguard}") String expectedIssuer,
-            ObjectMapper objectMapper) {
-        if (jwtSecret == null || jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
-            throw new IllegalArgumentException("ledgerguard.security.jwt-secret must be at least 32 bytes for HS256");
-        }
+            ObjectMapper objectMapper,
+            @Autowired(required = false) Environment environment) {
+        validateJwtSecret(jwtSecret, environment);
         this.secretBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
         this.expectedIssuer = expectedIssuer;
         this.objectMapper = objectMapper;
+    }
+
+    private static void validateJwtSecret(String jwtSecret, Environment environment) {
+        boolean strictProfile = environment != null && environment.acceptsProfiles(Profiles.of("prod | cloud"));
+        String trimmed = jwtSecret == null ? "" : jwtSecret.trim();
+        if (strictProfile) {
+            if (trimmed.isEmpty() || trimmed.getBytes(StandardCharsets.UTF_8).length < 32) {
+                throw new IllegalStateException(
+                        "Fail-closed security error: ledgerguard.security.jwt-secret must be at least 32 bytes in prod/cloud profiles");
+            }
+            if (KNOWN_PLACEHOLDER_SECRETS.contains(trimmed.toLowerCase(Locale.ROOT))) {
+                throw new IllegalStateException(
+                        "Fail-closed security error: ledgerguard.security.jwt-secret must not use a dev/placeholder secret in prod/cloud profiles");
+            }
+        }
+        if (jwtSecret == null || jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalArgumentException("ledgerguard.security.jwt-secret must be at least 32 bytes for HS256");
+        }
     }
 
     /**

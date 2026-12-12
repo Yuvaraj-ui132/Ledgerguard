@@ -260,6 +260,41 @@ class SettlementCsvBoundaryTest {
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
     }
 
+    @Test
+    void rejectsSpreadsheetFormulaInjectionPrefixesAcrossStringCells() throws Exception {
+        for (String payload : List.of(
+                "=CMD|' /C calc'!A0",
+                "+SUM(1+1)",
+                "@SUM(A1:A2)",
+                "\t=1+1",
+                "\"=HYPERLINK(\"\"http://evil.example\"\")\""
+        )) {
+            String hostileCsv = String.join("\n",
+                    VALID_HEADER,
+                    payload + ",10000,0,INR,2026-12-01T10:15:30Z,RAZORPAY NORMAL"
+            );
+
+            mockMvc.perform(multipart("/api/v1/reconciliation/batches/upload")
+                            .file(csvPart(hostileCsv))
+                            .param("batchReference", "BATCH-FORMULA-EXT")
+                            .param("sourceProvider", "RAZORPAY")
+                            .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "csv-formula-400"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.detail").value("CSV row 2 disallowed spreadsheet formula prefix in external_reference"))
+                    .andExpect(jsonPath("$.correlationId").value("csv-formula-400"));
+        }
+
+        String hostileNarrationCsv = String.join("\n",
+                VALID_HEADER,
+                "RZP_SAFE_1,10000,0,INR,2026-12-01T10:15:30Z,\"\r+CMD|calc\""
+        );
+        assertThatThrownBy(() -> parser.parse(hostileNarrationCsv.getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("CSV row 2 disallowed spreadsheet formula prefix in raw_narration");
+    }
+
     private MockMultipartFile csvPart(String content) {
         return new MockMultipartFile(
                 "file",

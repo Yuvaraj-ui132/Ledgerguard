@@ -58,7 +58,7 @@ class SettlementCsvParser {
                 throw new IllegalArgumentException("CSV row " + rowNum + " has fewer columns than header");
             }
 
-            String externalRef = requireNonBlank(cols.get(headerIndex.get("external_reference")), "external_reference", rowNum);
+            String externalRef = requireSafeNonBlank(cols.get(headerIndex.get("external_reference")), "external_reference", rowNum);
             String normalizedExternalRef = externalRef.toLowerCase(Locale.ROOT);
             if (!seenExternalRefs.add(normalizedExternalRef)) {
                 throw new IllegalArgumentException(
@@ -76,13 +76,15 @@ class SettlementCsvParser {
                 throw new IllegalArgumentException(
                         "CSV row " + rowNum + " reported_fee_paise must not be negative: " + reportedFeePaise);
             }
-            String currencyRaw = cols.get(headerIndex.get("currency")).trim();
+            String rawCurrencyCell = cols.get(headerIndex.get("currency"));
+            rejectFormulaInjection(rawCurrencyCell, "currency", rowNum);
+            String currencyRaw = rawCurrencyCell.trim();
             String currency = currencyRaw.isEmpty() ? "INR" : currencyRaw.toUpperCase(Locale.ROOT);
             if (currency.length() != 3) {
                 throw new IllegalArgumentException("CSV row " + rowNum + " invalid currency: " + currency);
             }
             Instant settledAt = parseInstant(cols.get(headerIndex.get("settled_at")), rowNum);
-            String rawNarration = requireNonBlank(cols.get(headerIndex.get("raw_narration")), "raw_narration", rowNum);
+            String rawNarration = requireSafeNonBlank(cols.get(headerIndex.get("raw_narration")), "raw_narration", rowNum);
 
             items.add(new SettlementBatchItemInput(
                     externalRef,
@@ -178,11 +180,29 @@ class SettlementCsvParser {
         return row.size() == 1 && row.get(0).isBlank();
     }
 
-    private String requireNonBlank(String value, String fieldName, int rowNum) {
+    private String requireSafeNonBlank(String value, String fieldName, int rowNum) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("CSV row " + rowNum + " missing value for " + fieldName);
         }
+        rejectFormulaInjection(value, fieldName, rowNum);
         return value.trim();
+    }
+
+    private void rejectFormulaInjection(String rawValue, String fieldName, int rowNum) {
+        if (rawValue == null || rawValue.isEmpty()) {
+            return;
+        }
+        char rawFirst = rawValue.charAt(0);
+        String trimmed = rawValue.trim();
+        char trimmedFirst = trimmed.isEmpty() ? rawFirst : trimmed.charAt(0);
+        if (isFormulaPrefix(rawFirst) || isFormulaPrefix(trimmedFirst)) {
+            throw new IllegalArgumentException(
+                    "CSV row " + rowNum + " disallowed spreadsheet formula prefix in " + fieldName);
+        }
+    }
+
+    private static boolean isFormulaPrefix(char ch) {
+        return ch == '=' || ch == '+' || ch == '@' || ch == '\t' || ch == '\r';
     }
 
     private long parseLong(String value, String fieldName, int rowNum) {
@@ -194,7 +214,7 @@ class SettlementCsvParser {
     }
 
     private Instant parseInstant(String value, int rowNum) {
-        String trimmed = requireNonBlank(value, "settled_at", rowNum);
+        String trimmed = requireSafeNonBlank(value, "settled_at", rowNum);
         try {
             return java.time.OffsetDateTime.parse(trimmed).toInstant();
         } catch (DateTimeParseException ex) {

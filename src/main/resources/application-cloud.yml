@@ -35,8 +35,8 @@ management:
 
 ledgerguard:
   security:
-    jwt-secret: ${JWT_SECRET:${LEDGERGUARD_SECURITY_JWT_SECRET:${LEDGERGUARD_JWT_SECRET:ledgerguard-dev-hmac-sha256-secret-key-min-32-bytes}}}
-    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:*}
+    jwt-secret: ${JWT_SECRET:${LEDGERGUARD_SECURITY_JWT_SECRET:${LEDGERGUARD_JWT_SECRET:}}}
+    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:}
   outbox:
     # Keep transactional outbox DB persistence + Admin DLQ replay intact without an external Kafka broker
     kafka-enabled: ${KAFKA_ENABLED:${LEDGERGUARD_OUTBOX_KAFKA_ENABLED:false}}
