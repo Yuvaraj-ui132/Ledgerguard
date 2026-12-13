@@ -31,12 +31,11 @@ public class OutboxRelayWorker {
     @Scheduled(fixedDelayString = "${ledgerguard.outbox.poll-ms:500}")
     @Transactional
     public void relayPendingEvents() {
-        List<OutboxEventEntity> batch = outboxEventRepository.findPendingBatchForUpdate();
+        Instant now = auditHelper.now();
+        List<OutboxEventEntity> batch = outboxEventRepository.findPendingBatchForUpdate(now);
         if (batch.isEmpty()) {
             return;
         }
-
-        Instant now = auditHelper.now();
         for (OutboxEventEntity event : batch) {
             try {
                 if (event.getPayload() == null || event.getPayload().isNull()) {

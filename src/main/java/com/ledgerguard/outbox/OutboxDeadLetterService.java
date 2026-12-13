@@ -40,7 +40,7 @@ class OutboxDeadLetterService {
         event.setStatus(OutboxStatus.PENDING);
         event.setRetryCount(0);
         event.setLastError(null);
-        event.setNextAttemptAt(Instant.now());
+        event.setNextAttemptAt(Instant.now().minusSeconds(1));
 
         OutboxEventEntity saved = outboxEventRepository.saveAndFlush(event);
         OutboxDeadLetterResponse response = OutboxDeadLetterResponse.from(saved);
