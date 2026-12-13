@@ -6,5 +6,6 @@ package com.ledgerguard.approval;
 public enum ApprovalStatus {
     PENDING_CHECKER,
     APPROVED_AND_POSTED,
-    REJECTED
+    REJECTED,
+    SUPERSEDED
 }

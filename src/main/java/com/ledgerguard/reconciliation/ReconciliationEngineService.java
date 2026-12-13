@@ -388,6 +388,58 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
     @Override
     @Transactional
+    public boolean reopenBreakFromReversedAdjustment(
+            UUID breakId,
+            UUID reversedJournalId,
+            UUID reversalJournalId,
+            String reversalReason) {
+        if (breakId == null || reversedJournalId == null) {
+            throw new IllegalArgumentException("breakId and reversedJournalId must not be null");
+        }
+        ReconciliationBreakEntity brk = breakRepository.findByIdForUpdate(breakId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reconciliation break not found: " + breakId));
+        if (brk.getStatus() == BreakStatus.OPEN) {
+            return false;
+        }
+        if (brk.getStatus() != BreakStatus.RESOLVED) {
+            throw new ConflictException(
+                    "Only RESOLVED breaks can be reopened from a reversed adjustment; break "
+                            + breakId + " is " + brk.getStatus());
+        }
+
+        String safeReason = (reversalReason != null && !reversalReason.isBlank())
+                ? reversalReason.trim()
+                : "Approved adjustment journal reversed";
+        SettlementItemEntity item = itemRepository.findById(brk.getSettlementItemId()).orElse(null);
+        if (item != null) {
+            item.setMatchNotes("Reopened: adjustment journal " + reversedJournalId
+                    + " was reversed (" + safeReason + ")");
+            itemRepository.save(item);
+        }
+
+        brk.setStatus(BreakStatus.OPEN);
+        brk.setResolvedAt(null);
+        breakRepository.save(brk);
+
+        Map<String, Object> auditPayload = new LinkedHashMap<>();
+        auditPayload.put("breakId", brk.getId());
+        auditPayload.put("settlementItemId", brk.getSettlementItemId());
+        auditPayload.put("batchId", brk.getBatchId());
+        auditPayload.put("reversedJournalId", reversedJournalId);
+        auditPayload.put("reversalJournalId", reversalJournalId);
+        auditPayload.put("externalReference", item != null ? item.getExternalReference() : null);
+        auditPayload.put("reversalReason", safeReason);
+        auditPayload.put("newStatus", BreakStatus.OPEN.name());
+        auditRecorder.recordEvent(
+                "RECONCILIATION_BREAK_REOPENED",
+                "RECONCILIATION_BREAK",
+                brk.getId(),
+                auditPayload);
+        return true;
+    }
+
+    @Override
+    @Transactional
     public ReconciliationBreakView dismissDuplicateBreak(UUID breakId) {
         if (breakId == null) {
             throw new IllegalArgumentException("breakId must not be null");

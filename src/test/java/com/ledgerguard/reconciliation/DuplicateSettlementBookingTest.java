@@ -339,4 +339,64 @@ class DuplicateSettlementBookingTest {
         assertThat(engine.hasSettledOrPendingDuplicate(currentBreakId, "RAZORPAY_SETTLEMENT", "ref-canon-1"))
                 .isTrue();
     }
+
+    @Test
+    void reopenBreakFromReversedAdjustmentTransitionsResolvedBreakToOpenWithoutOpeningGeneralTransition() {
+        UUID batchId = UUID.randomUUID();
+        UUID itemId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+        UUID originalJournalId = UUID.randomUUID();
+        UUID reversalJournalId = UUID.randomUUID();
+
+        ReconciliationBreakEntity resolvedBreak = new ReconciliationBreakEntity(
+                batchId,
+                itemId,
+                null,
+                BreakReason.MISSING_INTERNAL_ENTRY,
+                10_000L,
+                Instant.now().minusSeconds(300)
+        );
+        ReflectionTestUtils.setField(resolvedBreak, "id", breakId);
+        resolvedBreak.setStatus(BreakStatus.RESOLVED);
+        resolvedBreak.setResolvedAt(Instant.now().minusSeconds(120));
+
+        SettlementItemEntity item = new SettlementItemEntity(
+                batchId,
+                1,
+                "RZP-REV-ADJ-1",
+                10_000L,
+                0L,
+                "INR",
+                Instant.now().minusSeconds(300),
+                "RAZORPAY FEE ADJUSTMENT"
+        );
+        ReflectionTestUtils.setField(item, "id", itemId);
+
+        when(breakRepository.findByIdForUpdate(breakId)).thenReturn(Optional.of(resolvedBreak));
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+        when(breakRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        // Direct RESOLVED -> OPEN transition via general transitionBreakStatus must remain forbidden
+        assertThatThrownBy(() -> engine.transitionBreakStatus(breakId, BreakStatus.RESOLVED, BreakStatus.OPEN))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("Invalid break status transition");
+
+        boolean reopened = engine.reopenBreakFromReversedAdjustment(
+                breakId,
+                originalJournalId,
+                reversalJournalId,
+                "Reversed mistaken adjustment"
+        );
+
+        assertThat(reopened).isTrue();
+        assertThat(resolvedBreak.getStatus()).isEqualTo(BreakStatus.OPEN);
+        assertThat(resolvedBreak.getResolvedAt()).isNull();
+        verify(breakRepository).save(resolvedBreak);
+        verify(auditRecorder).recordEvent(
+                eq("RECONCILIATION_BREAK_REOPENED"),
+                eq("RECONCILIATION_BREAK"),
+                eq(breakId),
+                any()
+        );
+    }
 }

@@ -66,6 +66,11 @@ class ResolvedBreakMemoryRepository {
             LIMIT :limit
             """;
 
+    private static final String DELETE_BY_BREAK_ID_SQL = """
+            DELETE FROM resolved_break_memories
+            WHERE break_id = :breakId
+            """;
+
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final BreakEmbeddingService embeddingService;
 
@@ -112,5 +117,11 @@ class ResolvedBreakMemoryRepository {
                 rs.getString("rationale"),
                 rs.getDouble("similarity")
         ));
+    }
+
+    int deleteByBreakId(UUID breakId) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("breakId", breakId);
+        return jdbcTemplate.update(DELETE_BY_BREAK_ID_SQL, params);
     }
 }

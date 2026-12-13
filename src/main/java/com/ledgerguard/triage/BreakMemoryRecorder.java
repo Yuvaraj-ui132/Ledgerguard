@@ -17,4 +17,6 @@ public interface BreakMemoryRecorder {
             UUID debitAccountId,
             UUID creditAccountId,
             String rationale);
+
+    void invalidatePrecedentForBreak(UUID breakId);
 }

@@ -2508,6 +2508,7 @@ const APPROVAL_STATUS_BADGES = {
   PENDING_CHECKER: 'badge-pending-checker',
   APPROVED_AND_POSTED: 'badge-approved-and-posted',
   REJECTED: 'badge-rejected',
+  SUPERSEDED: 'badge-superseded',
 };
 
 function updateApprovalsSodBanner() {
@@ -2685,6 +2686,8 @@ function renderApprovalsTable() {
           Journal: ${escapeHtml(shortJId)}
         </button>
       `;
+    } else if (status === 'SUPERSEDED') {
+      actionCellHtml = `<span class="mono-code text-[10px] text-orange-300">Superseded (Reversal Reopened Break)</span>`;
     } else {
       actionCellHtml = `<span class="mono-code text-[10px] text-slate-400">Decided by ${escapeHtml(item.checkerUserId || 'checker')}</span>`;
     }

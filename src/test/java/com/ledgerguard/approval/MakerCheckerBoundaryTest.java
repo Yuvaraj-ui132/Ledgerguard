@@ -4,6 +4,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.JournalReversedEvent;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostedJournalResult;
@@ -51,6 +52,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -539,6 +541,126 @@ class MakerCheckerBoundaryTest {
                 .hasMessageContaining("already resolved, settled, or pending");
 
         verify(ledgerFacade, org.mockito.Mockito.never()).postJournalEntry(any());
+    }
+
+    @Test
+    void supersedesApprovalAuditsEventInvalidatesMemoryReopensBreakAndNumbersSubsequentAdjustment() {
+        UUID approvalId = UUID.randomUUID();
+        UUID proposalId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+        UUID originalJournalId = UUID.randomUUID();
+        UUID reversalJournalId = UUID.randomUUID();
+
+        AdjustmentApprovalEntity postedApproval = pendingApproval(approvalId, proposalId, breakId, "ops.alice");
+        postedApproval.setStatus(ApprovalStatus.APPROVED_AND_POSTED);
+        postedApproval.setPostedJournalEntryId(originalJournalId);
+        postedApproval.setCheckerUserId("lead.bob");
+        postedApproval.setDecidedAt(Instant.now().minusSeconds(60));
+
+        when(approvalRepository.findByPostedJournalEntryIdAndStatus(
+                originalJournalId, ApprovalStatus.APPROVED_AND_POSTED))
+                .thenReturn(List.of(postedApproval));
+        when(approvalRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        approvalService.onJournalReversed(new JournalReversedEvent(
+                originalJournalId,
+                reversalJournalId,
+                "ADJ-" + breakId,
+                EntryType.ADJUSTMENT,
+                "Reversed mistaken adjustment",
+                Instant.now()
+        ));
+
+        assertThat(postedApproval.getStatus()).isEqualTo(ApprovalStatus.SUPERSEDED);
+        verify(approvalRepository).save(postedApproval);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> auditPayloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(auditRecorder).recordEvent(
+                eq("APPROVAL_SUPERSEDED"),
+                eq("ADJUSTMENT_APPROVAL"),
+                eq(approvalId),
+                auditPayloadCaptor.capture()
+        );
+        assertThat(auditPayloadCaptor.getValue())
+                .containsEntry("approvalId", approvalId)
+                .containsEntry("breakId", breakId)
+                .containsEntry("originalJournalId", originalJournalId)
+                .containsEntry("reversalJournalId", reversalJournalId)
+                .containsEntry("newStatus", "SUPERSEDED");
+
+        verify(breakMemoryRecorder).invalidatePrecedentForBreak(breakId);
+        verify(reconciliationFacade).reopenBreakFromReversedAdjustment(
+                breakId,
+                originalJournalId,
+                reversalJournalId,
+                "Reversed mistaken adjustment"
+        );
+
+        // Next approval for the same break must use distinct sequential reference ADJ-<breakId>-2
+        UUID secondApprovalId = UUID.randomUUID();
+        UUID secondProposalId = UUID.randomUUID();
+        UUID debitAccountId = UUID.randomUUID();
+        UUID creditAccountId = UUID.randomUUID();
+        AdjustmentApprovalEntity secondPending = pendingApproval(secondApprovalId, secondProposalId, breakId, "ops.alice");
+        BreakTriageProposalView proposal = validProposal(secondProposalId, breakId, debitAccountId, creditAccountId);
+
+        when(approvalRepository.findByIdForUpdate(secondApprovalId)).thenReturn(Optional.of(secondPending));
+        when(approvalRepository.existsOtherByBreakIdAndStatusIn(eq(breakId), eq(secondApprovalId), anyList()))
+                .thenReturn(false);
+        when(approvalRepository.countByBreakIdAndStatus(breakId, ApprovalStatus.SUPERSEDED)).thenReturn(1);
+        when(triageFacade.findProposalById(secondProposalId)).thenReturn(Optional.of(proposal));
+        ReconciliationBreakView breakView = new ReconciliationBreakView(
+                breakId, UUID.randomUUID(), UUID.randomUUID(), "RAZORPAY", "RZP-REOPEN-2",
+                590L, 0L, "INR", Instant.now().minusSeconds(600), "RAZORPAY FEE", null,
+                BreakReason.MISSING_INTERNAL_ENTRY, 590L, BreakStatus.PENDING_APPROVAL, Instant.now(), null
+        );
+        when(reconciliationFacade.findBreakById(breakId)).thenReturn(Optional.of(breakView));
+        when(reconciliationFacade.getBreak(breakId)).thenReturn(breakView);
+        when(ledgerFacade.getAccount(debitAccountId)).thenReturn(new com.ledgerguard.ledger.AccountView(
+                debitAccountId, "EXP", "Expense", com.ledgerguard.ledger.AccountType.EXPENSE, "INR", 0L, false, Instant.now()));
+        when(ledgerFacade.getAccount(creditAccountId)).thenReturn(new com.ledgerguard.ledger.AccountView(
+                creditAccountId, "CLR", "Clearing", com.ledgerguard.ledger.AccountType.ASSET, "INR", 10_000L, false, Instant.now()));
+        when(ledgerFacade.postJournalEntry(any())).thenReturn(new PostedJournalResult(
+                UUID.randomUUID(), "ADJ-" + breakId + "-2", EntryType.ADJUSTMENT, Instant.now(), List.of()));
+
+        approvalService.decide(secondApprovalId, "lead.bob", ApprovalDecision.APPROVE, "Second corrected adjustment");
+
+        ArgumentCaptor<PostJournalCommand> postCaptor = ArgumentCaptor.forClass(PostJournalCommand.class);
+        verify(ledgerFacade).postJournalEntry(postCaptor.capture());
+        assertThat(postCaptor.getValue().referenceId()).isEqualTo("ADJ-" + breakId + "-2");
+    }
+
+    @Test
+    void propagatesExceptionFromBreakReopenSoTransactionalJournalReversalRollsBackAtomically() {
+        UUID approvalId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+        UUID originalJournalId = UUID.randomUUID();
+        UUID reversalJournalId = UUID.randomUUID();
+
+        AdjustmentApprovalEntity postedApproval = pendingApproval(approvalId, UUID.randomUUID(), breakId, "ops.alice");
+        postedApproval.setStatus(ApprovalStatus.APPROVED_AND_POSTED);
+        postedApproval.setPostedJournalEntryId(originalJournalId);
+
+        when(approvalRepository.findByPostedJournalEntryIdAndStatus(
+                originalJournalId, ApprovalStatus.APPROVED_AND_POSTED))
+                .thenReturn(List.of(postedApproval));
+        when(approvalRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new ConflictException("Simulated break state conflict"))
+                .when(reconciliationFacade)
+                .reopenBreakFromReversedAdjustment(
+                        breakId, originalJournalId, reversalJournalId, "Rollback check");
+
+        assertThatThrownBy(() -> approvalService.onJournalReversed(new JournalReversedEvent(
+                originalJournalId,
+                reversalJournalId,
+                "ADJ-" + breakId,
+                EntryType.ADJUSTMENT,
+                "Rollback check",
+                Instant.now()
+        )))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("Simulated break state conflict");
     }
 
     private BreakTriageProposalView seniorApprovalProposal(
