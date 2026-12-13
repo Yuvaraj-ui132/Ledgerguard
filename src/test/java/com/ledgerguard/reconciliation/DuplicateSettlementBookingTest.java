@@ -283,4 +283,191 @@ class DuplicateSettlementBookingTest {
                 any()
         );
     }
+
+    @Test
+    void detectsDuplicateAcrossProviderAliasesWhileKeepingUnrelatedProvidersIndependent() {
+        when(breakRepository.findProviderReferenceKeysByBreakStatusIn(anyList()))
+                .thenReturn(Set.of("razorpay_settlement|rzp-alias-01", "hdfc_nodal|hdfc-alias-01"));
+
+        // Alias pair 1: stored razorpay_settlement -> incoming RAZORPAY flags DUPLICATE_SETTLEMENT
+        ReconciliationBatchSummary rzpAlias = engine.processJsonBatch(
+                "BATCH-ALIAS-RZP",
+                "RAZORPAY",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "RZP-ALIAS-01", 15_000L, 0L, "INR", Instant.now(), "ALIAS CHECK")),
+                "ops.alice"
+        );
+        assertThat(rzpAlias.breaks()).hasSize(1);
+        assertThat(rzpAlias.breaks().get(0).breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        // Alias pair 2: stored hdfc_nodal -> incoming HDFC_CMS flags DUPLICATE_SETTLEMENT
+        ReconciliationBatchSummary hdfcAlias = engine.processJsonBatch(
+                "BATCH-ALIAS-HDFC",
+                "HDFC_CMS",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "HDFC-ALIAS-01", 15_000L, 0L, "INR", Instant.now(), "HDFC ALIAS CHECK")),
+                "ops.alice"
+        );
+        assertThat(hdfcAlias.breaks()).hasSize(1);
+        assertThat(hdfcAlias.breaks().get(0).breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        // Unrelated provider (STRIPE) with same reference stays MISSING_INTERNAL_ENTRY (not DUPLICATE_SETTLEMENT)
+        ReconciliationBatchSummary unrelatedProvider = engine.processJsonBatch(
+                "BATCH-UNREL-STRIPE",
+                "STRIPE",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "RZP-ALIAS-01", 15_000L, 0L, "INR", Instant.now(), "STRIPE SEPARATE")),
+                "ops.alice"
+        );
+        assertThat(unrelatedProvider.breaks()).hasSize(1);
+        assertThat(unrelatedProvider.breaks().get(0).breakReason()).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY);
+
+        // hasSettledOrPendingDuplicate canonicalizes alias to canonical provider key before repository checks
+        UUID currentBreakId = UUID.randomUUID();
+        when(itemRepository.existsMatchedSettlementForProviderReference("RAZORPAY", "ref-canon-1"))
+                .thenReturn(false);
+        when(breakRepository.existsSiblingBreakForProviderReferenceInStatus(
+                eq("RAZORPAY"),
+                eq("ref-canon-1"),
+                eq(List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)),
+                eq(currentBreakId)))
+                .thenReturn(true);
+
+        assertThat(engine.hasSettledOrPendingDuplicate(currentBreakId, "RAZORPAY_SETTLEMENT", "ref-canon-1"))
+                .isTrue();
+    }
+
+    @Test
+    void reopenBreakFromReversedAdjustmentTransitionsResolvedBreakToOpenWithoutOpeningGeneralTransition() {
+        UUID batchId = UUID.randomUUID();
+        UUID itemId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+        UUID originalJournalId = UUID.randomUUID();
+        UUID reversalJournalId = UUID.randomUUID();
+
+        ReconciliationBreakEntity resolvedBreak = new ReconciliationBreakEntity(
+                batchId,
+                itemId,
+                null,
+                BreakReason.MISSING_INTERNAL_ENTRY,
+                10_000L,
+                Instant.now().minusSeconds(300)
+        );
+        ReflectionTestUtils.setField(resolvedBreak, "id", breakId);
+        resolvedBreak.setStatus(BreakStatus.RESOLVED);
+        resolvedBreak.setResolvedAt(Instant.now().minusSeconds(120));
+
+        SettlementItemEntity item = new SettlementItemEntity(
+                batchId,
+                1,
+                "RZP-REV-ADJ-1",
+                10_000L,
+                0L,
+                "INR",
+                Instant.now().minusSeconds(300),
+                "RAZORPAY FEE ADJUSTMENT"
+        );
+        ReflectionTestUtils.setField(item, "id", itemId);
+
+        when(breakRepository.findByIdForUpdate(breakId)).thenReturn(Optional.of(resolvedBreak));
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+        when(breakRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        // Direct RESOLVED -> OPEN transition via general transitionBreakStatus must remain forbidden
+        assertThatThrownBy(() -> engine.transitionBreakStatus(breakId, BreakStatus.RESOLVED, BreakStatus.OPEN))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("Invalid break status transition");
+
+        boolean reopened = engine.reopenBreakFromReversedAdjustment(
+                breakId,
+                originalJournalId,
+                reversalJournalId,
+                "Reversed mistaken adjustment"
+        );
+
+        assertThat(reopened).isTrue();
+        assertThat(resolvedBreak.getStatus()).isEqualTo(BreakStatus.OPEN);
+        assertThat(resolvedBreak.getResolvedAt()).isNull();
+        verify(breakRepository).save(resolvedBreak);
+        verify(auditRecorder).recordEvent(
+                eq("RECONCILIATION_BREAK_REOPENED"),
+                eq("RECONCILIATION_BREAK"),
+                eq(breakId),
+                any()
+        );
+    }
+
+    @Test
+    void hasSettledOrPendingDuplicateAllowsUnlistedStoredProviderWhileProcessBatchEnforcesAllowlist() {
+        UUID currentBreakId = UUID.randomUUID();
+        when(itemRepository.existsMatchedSettlementForProviderReference("LEGACY_GATEWAY", "LEG-1"))
+                .thenReturn(false);
+        when(breakRepository.existsSiblingBreakForProviderReferenceInStatus(
+                eq("LEGACY_GATEWAY"),
+                eq("LEG-1"),
+                eq(List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)),
+                eq(currentBreakId)))
+                .thenReturn(true);
+
+        assertThat(engine.hasSettledOrPendingDuplicate(currentBreakId, "legacy_gateway", "LEG-1"))
+                .isTrue();
+
+        assertThatThrownBy(() -> engine.processJsonBatch(
+                "BATCH-UNLISTED-UP",
+                "razorpay2",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "LEG-1", 10_000L, 0L, "INR", Instant.now(), "UNLISTED")),
+                "ops.alice"
+        ))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Unsupported settlement sourceProvider");
+    }
+
+    @Test
+    void reopenIgnoresDifferentMatchedJournalSharingExternalReferenceAndUpdatesBatchCountersAtomically() {
+        UUID reversedJournalId = UUID.randomUUID();
+        UUID otherMatchedJournalId = UUID.randomUUID();
+        UUID batchId = UUID.randomUUID();
+        UUID targetItemId = UUID.randomUUID();
+        UUID unrelatedItemId = UUID.randomUUID();
+        UUID reopenedBreakId = UUID.randomUUID();
+
+        SettlementItemEntity targetItem = new SettlementItemEntity(
+                batchId, 1, "SHARED-REF-99", 50_000L, 1_000L, "INR", Instant.now(), "FEE ADJUSTED TARGET");
+        ReflectionTestUtils.setField(targetItem, "id", targetItemId);
+        targetItem.setMatchStatus(MatchStatus.MATCHED_FEE_ADJUSTED);
+        targetItem.setMatchedJournalEntryId(reversedJournalId);
+
+        SettlementItemEntity unrelatedItem = new SettlementItemEntity(
+                batchId, 2, "SHARED-REF-99", 50_000L, 0L, "INR", Instant.now(), "OTHER PROVIDER SAME REF");
+        ReflectionTestUtils.setField(unrelatedItem, "id", unrelatedItemId);
+        unrelatedItem.setMatchStatus(MatchStatus.MATCHED_EXACT);
+        unrelatedItem.setMatchedJournalEntryId(otherMatchedJournalId);
+
+        when(itemRepository.findMatchedItemsForReversedJournal(reversedJournalId, "SHARED-REF-99"))
+                .thenReturn(List.of(targetItem, unrelatedItem));
+        when(breakRepository.findBySettlementItemId(targetItemId)).thenReturn(Optional.empty());
+        when(breakRepository.save(any())).thenAnswer(inv -> {
+            ReconciliationBreakEntity saved = inv.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", reopenedBreakId);
+            return saved;
+        });
+
+        int reopened = engine.reopenSettlementForReversedJournal(
+                reversedJournalId,
+                "SHARED-REF-99",
+                "Chargeback reversal"
+        );
+
+        assertThat(reopened).isEqualTo(1);
+        assertThat(targetItem.getMatchStatus()).isEqualTo(MatchStatus.BREAK);
+        assertThat(unrelatedItem.getMatchStatus()).isEqualTo(MatchStatus.MATCHED_EXACT);
+        assertThat(unrelatedItem.getMatchedJournalEntryId()).isEqualTo(otherMatchedJournalId);
+
+        verify(batchRepository).applyReopenCounters(batchId, 0, 1, 0, 1);
+    }
 }

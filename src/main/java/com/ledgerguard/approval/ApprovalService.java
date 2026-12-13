@@ -3,6 +3,7 @@ package com.ledgerguard.approval;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.JournalReversedEvent;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostedJournalResult;
@@ -24,6 +25,7 @@ import com.ledgerguard.triage.GuardrailStatus;
 import com.ledgerguard.triage.ProposedAction;
 import com.ledgerguard.triage.TriageFacade;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -35,8 +37,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -216,8 +220,9 @@ class ApprovalService implements ApprovalFacade {
                     ? normalizeCurrency(preApprovalBreak.currency())
                     : null;
 
+            String adjustmentReferenceId = nextAdjustmentReferenceId(approval.getBreakId());
             PostedJournalResult posted = ledgerFacade.postJournalEntry(new PostJournalCommand(
-                    "ADJ-" + approval.getBreakId(),
+                    adjustmentReferenceId,
                     "Approved break adjustment (" + proposal.proposedAction() + ") for break "
                             + approval.getBreakId() + " [approvalId=" + approval.getId() + "]",
                     EntryType.ADJUSTMENT,
@@ -312,6 +317,50 @@ class ApprovalService implements ApprovalFacade {
                 ? approvalRepository.findByStatus(parsedStatus, pageable)
                 : approvalRepository.findAll(pageable);
         return approvalsPage.map(this::toView);
+    }
+
+    @EventListener
+    @Transactional
+    public void onJournalReversed(JournalReversedEvent event) {
+        if (event == null || event.reversedJournalId() == null) {
+            return;
+        }
+        List<AdjustmentApprovalEntity> postedApprovals = approvalRepository.findByPostedJournalEntryIdAndStatus(
+                event.reversedJournalId(),
+                ApprovalStatus.APPROVED_AND_POSTED);
+        for (AdjustmentApprovalEntity approval : postedApprovals) {
+            approval.setStatus(ApprovalStatus.SUPERSEDED);
+            approvalRepository.save(approval);
+
+            Map<String, Object> auditPayload = new LinkedHashMap<>();
+            auditPayload.put("approvalId", approval.getId());
+            auditPayload.put("breakId", approval.getBreakId());
+            auditPayload.put("originalJournalId", event.reversedJournalId());
+            auditPayload.put("reversalJournalId", event.reversalJournalId());
+            auditPayload.put("originalReferenceId", event.originalReferenceId());
+            auditPayload.put("reversalReason", event.reversalReason());
+            auditPayload.put("newStatus", ApprovalStatus.SUPERSEDED.name());
+            auditRecorder.recordEvent(
+                    "APPROVAL_SUPERSEDED",
+                    "ADJUSTMENT_APPROVAL",
+                    approval.getId(),
+                    auditPayload);
+
+            breakMemoryRecorder.invalidatePrecedentForBreak(approval.getBreakId());
+            reconciliationFacade.reopenBreakFromReversedAdjustment(
+                    approval.getBreakId(),
+                    event.reversedJournalId(),
+                    event.reversalJournalId(),
+                    event.reversalReason());
+        }
+    }
+
+    private String nextAdjustmentReferenceId(UUID breakId) {
+        int supersededCount = approvalRepository.countByBreakIdAndStatus(breakId, ApprovalStatus.SUPERSEDED);
+        if (supersededCount <= 0) {
+            return "ADJ-" + breakId;
+        }
+        return "ADJ-" + breakId + "-" + (supersededCount + 1);
     }
 
     private ReconciliationBreakView resolveBreakView(UUID breakId) {

@@ -2,6 +2,8 @@ package com.ledgerguard.triage;
 
 import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.reconciliation.ReconciliationBreakView;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -22,6 +24,23 @@ class TriagePolicyGuardrailService {
 
     static final BigDecimal MIN_CONFIDENCE = new BigDecimal("0.7000");
     static final long HIGH_VALUE_THRESHOLD_PAISE = 500_000L; // ₹5,000.00
+
+    private final long seniorApprovalThresholdPaise;
+
+    TriagePolicyGuardrailService() {
+        this(HIGH_VALUE_THRESHOLD_PAISE);
+    }
+
+    @Autowired
+    TriagePolicyGuardrailService(
+            @Value("${ledgerguard.approval.senior-threshold-paise:" + HIGH_VALUE_THRESHOLD_PAISE + "}")
+            long seniorApprovalThresholdPaise) {
+        if (seniorApprovalThresholdPaise <= 0) {
+            throw new IllegalArgumentException(
+                    "ledgerguard.approval.senior-threshold-paise must be positive: " + seniorApprovalThresholdPaise);
+        }
+        this.seniorApprovalThresholdPaise = seniorApprovalThresholdPaise;
+    }
 
     EvaluationResult evaluate(
             ReconciliationBreakView breakView,
@@ -90,9 +109,9 @@ class TriagePolicyGuardrailService {
                         + maxAllowedVariance + " paise");
             }
 
-            if (amountPaise > HIGH_VALUE_THRESHOLD_PAISE) {
+            if (amountPaise > seniorApprovalThresholdPaise) {
                 notices.add("Amount " + amountPaise + " paise exceeds senior approval threshold "
-                        + HIGH_VALUE_THRESHOLD_PAISE + " paise");
+                        + seniorApprovalThresholdPaise + " paise");
             }
             if (rawOutput.rationale() == null || rawOutput.rationale().isBlank()) {
                 violations.add("Rationale must not be blank for journal posting proposals");

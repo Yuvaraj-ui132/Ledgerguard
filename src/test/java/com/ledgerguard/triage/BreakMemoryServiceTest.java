@@ -118,6 +118,31 @@ class BreakMemoryServiceTest {
         assertThat(precedents).isEmpty();
     }
 
+    @Test
+    void invalidatesPrecedentByBreakIdUsingDeleteSql() {
+        NamedParameterJdbcTemplate jdbcTemplate = mock(NamedParameterJdbcTemplate.class);
+        List<String> executedSql = new ArrayList<>();
+        List<MapSqlParameterSource> capturedParams = new ArrayList<>();
+        when(jdbcTemplate.update(anyString(), any(MapSqlParameterSource.class))).thenAnswer(inv -> {
+            executedSql.add(inv.getArgument(0));
+            capturedParams.add(inv.getArgument(1));
+            return 1;
+        });
+
+        BreakMemoryService service = new BreakMemoryService(
+                new ResolvedBreakMemoryRepository(jdbcTemplate, embeddingService),
+                embeddingService,
+                piiRedactor
+        );
+
+        UUID breakId = UUID.randomUUID();
+        service.invalidatePrecedentForBreak(breakId);
+
+        assertThat(executedSql).hasSize(1);
+        assertThat(executedSql.get(0)).containsIgnoringCase("DELETE FROM resolved_break_memories");
+        assertThat(capturedParams.get(0).getValue("breakId")).isEqualTo(breakId);
+    }
+
     private static double l2Norm(float[] vector) {
         double sum = 0.0;
         for (float v : vector) {

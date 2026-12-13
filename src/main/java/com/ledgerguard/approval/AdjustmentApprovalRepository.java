@@ -23,6 +23,12 @@ interface AdjustmentApprovalRepository extends JpaRepository<AdjustmentApprovalE
 
     boolean existsByBreakIdAndStatusIn(UUID breakId, Collection<ApprovalStatus> statuses);
 
+    List<AdjustmentApprovalEntity> findByPostedJournalEntryIdAndStatus(
+            UUID postedJournalEntryId,
+            ApprovalStatus status);
+
+    int countByBreakIdAndStatus(UUID breakId, ApprovalStatus status);
+
     @Query("""
             SELECT COUNT(a) > 0
             FROM AdjustmentApprovalEntity a

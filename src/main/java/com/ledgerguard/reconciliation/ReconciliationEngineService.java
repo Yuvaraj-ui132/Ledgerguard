@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -285,13 +286,13 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 || externalReference == null || externalReference.isBlank()) {
             return false;
         }
-        String normalizedProvider = normalizeAndValidateProvider(sourceProvider);
-        if (itemRepository.existsMatchedSettlementForProviderReference(normalizedProvider, externalReference)) {
+        String canonicalProvider = canonicalProviderForDuplicate(sourceProvider);
+        if (itemRepository.existsMatchedSettlementForProviderReference(canonicalProvider, externalReference)) {
             return true;
         }
         UUID excludeId = currentBreakId != null ? currentBreakId : new UUID(0L, 0L);
         return breakRepository.existsSiblingBreakForProviderReferenceInStatus(
-                normalizedProvider,
+                canonicalProvider,
                 externalReference,
                 List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED),
                 excludeId);
@@ -330,8 +331,13 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 ? reversalReason.trim()
                 : "Original payment journal reversed";
         int reopenedCount = 0;
+        Map<UUID, int[]> batchCounterDeltas = new TreeMap<>();
 
         for (SettlementItemEntity item : matchedItems) {
+            if (!reversedJournalId.equals(item.getMatchedJournalEntryId())) {
+                continue;
+            }
+            MatchStatus previousStatus = item.getMatchStatus();
             item.setMatchStatus(MatchStatus.BREAK);
             item.setMatchedJournalEntryId(null);
             item.setMatchConfidence(BigDecimal.ZERO.setScale(4));
@@ -339,6 +345,15 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     + (normalizedRef != null ? normalizedRef : reversedJournalId)
                     + " was reversed (" + safeReason + ")");
             itemRepository.save(item);
+
+            int[] deltas = batchCounterDeltas.computeIfAbsent(item.getBatchId(), ignored -> new int[4]);
+            if (previousStatus == MatchStatus.MATCHED_EXACT) {
+                deltas[0]++;
+            } else if (previousStatus == MatchStatus.MATCHED_FEE_ADJUSTED) {
+                deltas[1]++;
+            } else if (previousStatus == MatchStatus.MATCHED_FUZZY_WINDOW) {
+                deltas[2]++;
+            }
 
             Optional<ReconciliationBreakEntity> existingBreakOpt = breakRepository.findBySettlementItemId(item.getId());
             ReconciliationBreakEntity savedBreak;
@@ -353,6 +368,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 existingBreak.setStatus(BreakStatus.OPEN);
                 existingBreak.setResolvedAt(null);
                 savedBreak = breakRepository.save(existingBreak);
+                deltas[3]++;
             } else {
                 savedBreak = breakRepository.save(new ReconciliationBreakEntity(
                         item.getBatchId(),
@@ -362,10 +378,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                         item.getSettledAmountPaise(),
                         now
                 ));
-                batchRepository.findById(item.getBatchId()).ifPresent(batch -> {
-                    batch.setBreakCount(batch.getBreakCount() + 1);
-                    batchRepository.save(batch);
-                });
+                deltas[3]++;
             }
 
             Map<String, Object> auditPayload = new LinkedHashMap<>();
@@ -383,7 +396,66 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     auditPayload);
             reopenedCount++;
         }
+
+        for (Map.Entry<UUID, int[]> entry : batchCounterDeltas.entrySet()) {
+            int[] d = entry.getValue();
+            if (d[0] > 0 || d[1] > 0 || d[2] > 0 || d[3] > 0) {
+                batchRepository.applyReopenCounters(entry.getKey(), d[0], d[1], d[2], d[3]);
+            }
+        }
         return reopenedCount;
+    }
+
+    @Override
+    @Transactional
+    public boolean reopenBreakFromReversedAdjustment(
+            UUID breakId,
+            UUID reversedJournalId,
+            UUID reversalJournalId,
+            String reversalReason) {
+        if (breakId == null || reversedJournalId == null) {
+            throw new IllegalArgumentException("breakId and reversedJournalId must not be null");
+        }
+        ReconciliationBreakEntity brk = breakRepository.findByIdForUpdate(breakId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reconciliation break not found: " + breakId));
+        if (brk.getStatus() == BreakStatus.OPEN) {
+            return false;
+        }
+        if (brk.getStatus() != BreakStatus.RESOLVED) {
+            throw new ConflictException(
+                    "Only RESOLVED breaks can be reopened from a reversed adjustment; break "
+                            + breakId + " is " + brk.getStatus());
+        }
+
+        String safeReason = (reversalReason != null && !reversalReason.isBlank())
+                ? reversalReason.trim()
+                : "Approved adjustment journal reversed";
+        SettlementItemEntity item = itemRepository.findById(brk.getSettlementItemId()).orElse(null);
+        if (item != null) {
+            item.setMatchNotes("Reopened: adjustment journal " + reversedJournalId
+                    + " was reversed (" + safeReason + ")");
+            itemRepository.save(item);
+        }
+
+        brk.setStatus(BreakStatus.OPEN);
+        brk.setResolvedAt(null);
+        breakRepository.save(brk);
+
+        Map<String, Object> auditPayload = new LinkedHashMap<>();
+        auditPayload.put("breakId", brk.getId());
+        auditPayload.put("settlementItemId", brk.getSettlementItemId());
+        auditPayload.put("batchId", brk.getBatchId());
+        auditPayload.put("reversedJournalId", reversedJournalId);
+        auditPayload.put("reversalJournalId", reversalJournalId);
+        auditPayload.put("externalReference", item != null ? item.getExternalReference() : null);
+        auditPayload.put("reversalReason", safeReason);
+        auditPayload.put("newStatus", BreakStatus.OPEN.name());
+        auditRecorder.recordEvent(
+                "RECONCILIATION_BREAK_REOPENED",
+                "RECONCILIATION_BREAK",
+                brk.getId(),
+                auditPayload);
+        return true;
     }
 
     @Override
@@ -543,10 +615,12 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
         Set<UUID> claimedJournalIds = new HashSet<>(itemRepository.findAllClaimedJournalEntryIds());
         Set<String> previouslyMatchedRefs = new HashSet<>(itemRepository.findAllPreviouslyMatchedExternalReferences());
-        Set<String> activeOrResolvedProviderRefKeys = new HashSet<>(
-                breakRepository.findProviderReferenceKeysByBreakStatusIn(
+        Set<String> activeOrResolvedProviderRefKeys = breakRepository.findProviderReferenceKeysByBreakStatusIn(
                         List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL,
-                                BreakStatus.RESOLVED)));
+                                BreakStatus.RESOLVED))
+                .stream()
+                .map(this::canonicalizeProviderRefKey)
+                .collect(Collectors.toCollection(HashSet::new));
 
         int exactCount = runPass1ExactMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
         int feeAdjustedCount = runPass2FeeAdjustedMatch(items, candidatesByRef, claimedJournalIds,
@@ -900,7 +974,34 @@ class ReconciliationEngineService implements ReconciliationFacade {
     }
 
     private String normalizeProviderRefKey(String sourceProvider, String externalReference) {
-        return sourceProvider.trim().toLowerCase(Locale.ROOT) + "|" + normalizeRef(externalReference);
+        return canonicalProviderForDuplicate(sourceProvider).toLowerCase(Locale.ROOT)
+                + "|" + normalizeRef(externalReference);
+    }
+
+    private String canonicalizeProviderRefKey(String rawKey) {
+        if (rawKey == null || rawKey.isBlank()) {
+            return "";
+        }
+        int sep = rawKey.indexOf('|');
+        if (sep < 0) {
+            return rawKey.trim().toLowerCase(Locale.ROOT);
+        }
+        return canonicalProviderForDuplicate(rawKey.substring(0, sep)).toLowerCase(Locale.ROOT)
+                + "|" + normalizeRef(rawKey.substring(sep + 1));
+    }
+
+    private static String canonicalProviderForDuplicate(String rawProvider) {
+        if (rawProvider == null) {
+            return "";
+        }
+        String upper = rawProvider.trim().toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "RAZORPAY_SETTLEMENT" -> "RAZORPAY";
+            case "STRIPE_US" -> "STRIPE";
+            case "CASHFREE_SETTLEMENT" -> "CASHFREE";
+            case "HDFC_NODAL", "HDFC_BANK_STATEMENT", "HDFC_CMS" -> "HDFC";
+            default -> upper;
+        };
     }
 
     private void validateItemInput(SettlementBatchItemInput input, int rowNum) {

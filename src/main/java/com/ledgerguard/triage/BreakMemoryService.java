@@ -55,6 +55,15 @@ class BreakMemoryService implements BreakMemoryRecorder {
         );
     }
 
+    @Override
+    @Transactional
+    public void invalidatePrecedentForBreak(UUID breakId) {
+        if (breakId == null) {
+            return;
+        }
+        memoryRepository.deleteByBreakId(breakId);
+    }
+
     @Transactional(readOnly = true)
     List<ResolvedBreakPrecedent> findSimilarPrecedents(
             String provider,

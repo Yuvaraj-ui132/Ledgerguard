@@ -85,6 +85,40 @@ class TriagePolicyGuardrailServiceTest {
         assertThat(result.guardrailStatus()).isEqualTo(GuardrailStatus.BLOCKED_BY_GUARDRAIL);
     }
 
+    @Test
+    void respectsConfiguredSeniorApprovalThresholdStrictlyAboveBoundary() {
+        TriagePolicyGuardrailService customThresholdService = new TriagePolicyGuardrailService(100_000L);
+        UUID debitId = UUID.randomUUID();
+        UUID creditId = UUID.randomUUID();
+        List<AccountView> accounts = List.of(
+                account(debitId, AccountType.EXPENSE),
+                account(creditId, AccountType.ASSET)
+        );
+        ReconciliationBreakView brk = sampleBreak(-200_000L);
+
+        var atThreshold = customThresholdService.evaluate(brk, new TriageProposalOutput(
+                ProposedAction.POST_FEE_ADJUSTMENT,
+                debitId,
+                creditId,
+                100_000L,
+                new BigDecimal("0.9500"),
+                "Exactly at threshold stays PASSED",
+                List.of("PAY-1")
+        ), accounts);
+        assertThat(atThreshold.guardrailStatus()).isEqualTo(GuardrailStatus.PASSED);
+
+        var aboveThreshold = customThresholdService.evaluate(brk, new TriageProposalOutput(
+                ProposedAction.POST_FEE_ADJUSTMENT,
+                debitId,
+                creditId,
+                100_001L,
+                new BigDecimal("0.9500"),
+                "One paisa above configured threshold requires senior approval",
+                List.of("PAY-1")
+        ), accounts);
+        assertThat(aboveThreshold.guardrailStatus()).isEqualTo(GuardrailStatus.REQUIRES_SENIOR_APPROVAL);
+    }
+
     private AccountView account(UUID id, AccountType type) {
         return new AccountView(id, "CODE-" + id.toString().substring(0, 4), "Name", type, "INR", 0L, false, Instant.now());
     }

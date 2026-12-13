@@ -94,7 +94,7 @@ table {
 .badge-pending-checker { background-color: rgba(56, 189, 248, 0.14); color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
 .badge-approved-and-posted, .badge-pass { background-color: rgba(16, 185, 129, 0.14); color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
 .badge-rejected, .badge-blocked { background-color: rgba(244, 63, 94, 0.14); color: #fb7185; border-color: rgba(244, 63, 94, 0.35); }
-.badge-warning { background-color: rgba(249, 115, 22, 0.14); color: #fb923c; border-color: rgba(249, 115, 22, 0.35); }
+.badge-warning, .badge-superseded { background-color: rgba(249, 115, 22, 0.14); color: #fb923c; border-color: rgba(249, 115, 22, 0.35); }
 
 /* Toast & spinner animations */
 .toast-enter { animation: toastSlideIn 180ms ease-out forwards; }

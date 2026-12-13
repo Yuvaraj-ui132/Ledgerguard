@@ -14,6 +14,8 @@ import com.ledgerguard.reconciliation.BreakStatus;
 import com.ledgerguard.reconciliation.MatchStatus;
 import com.ledgerguard.reconciliation.ReconciliationBatchSummary;
 import com.ledgerguard.reconciliation.ReconciliationBreakView;
+import com.ledgerguard.reconciliation.ReconciliationFacade;
+import com.ledgerguard.reconciliation.SettlementBatchItemInput;
 import com.ledgerguard.reconciliation.SettlementItemView;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +40,11 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -74,6 +81,9 @@ class ReconciliationEngineIT {
 
     @Autowired
     private LedgerFacade ledgerFacade;
+
+    @Autowired
+    private ReconciliationFacade reconciliationFacade;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -171,10 +181,12 @@ class ReconciliationEngineIT {
                 .andExpect(status().isOk())
                 .andReturn();
 
-        List<ReconciliationBreakView> openBreaks = objectMapper.convertValue(
-                objectMapper.readTree(breaksResult.getResponse().getContentAsString()).get("content"),
-                objectMapper.getTypeFactory().constructCollectionType(List.class, ReconciliationBreakView.class)
-        );
+        List<ReconciliationBreakView> openBreaks = objectMapper.<List<ReconciliationBreakView>>convertValue(
+                        objectMapper.readTree(breaksResult.getResponse().getContentAsString()).get("content"),
+                        objectMapper.getTypeFactory().constructCollectionType(List.class, ReconciliationBreakView.class)
+                ).stream()
+                .filter(b -> summary.id().equals(b.batchId()))
+                .toList();
         assertThat(openBreaks).hasSize(2);
 
         ReconciliationBreakView shortSettlementBreak = openBreaks.stream()
@@ -263,6 +275,228 @@ class ReconciliationEngineIT {
         assertThat(jsonSummary.breaks())
                 .extracting(ReconciliationBreakView::breakReason)
                 .containsExactly(BreakReason.DUPLICATE_SETTLEMENT, BreakReason.TIMESTAMP_OUT_OF_WINDOW);
+    }
+
+    @Test
+    void blocksAdjustmentDuplicateAcrossProviderAliasesWhilePermittingUnrelatedProvider() throws Exception {
+        String makerBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER");
+        String checkerBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
+
+        ledgerFacade.createAccount("DEMO_SETTLEMENT_CLEARING", "Settlement Clearing", AccountType.ASSET, "INR");
+        ledgerFacade.createAccount("SUSPENSE-CLEARING", "Suspense Clearing", AccountType.LIABILITY, "INR");
+
+        String sharedRef = "ADJ-ALIAS-" + UUID.randomUUID().toString().substring(0, 8);
+        String batch1Body = """
+                {
+                  "batchReference": "BATCH-AL-1-%s",
+                  "sourceProvider": "RAZORPAY",
+                  "items": [
+                    {
+                      "externalReference": "%s",
+                      "settledAmountPaise": 15000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "NEFT INWARD UNMATCHED %s"
+                    }
+                  ]
+                }
+                """.formatted(UUID.randomUUID().toString().substring(0, 6), sharedRef, Instant.now(), sharedRef);
+
+        MvcResult b1Res = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(batch1Body))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID originalBreakId = objectMapper.readValue(
+                b1Res.getResponse().getContentAsString(), ReconciliationBatchSummary.class).breaks().get(0).id();
+
+        // Triage + Approve under RAZORPAY -> resolves break via ADJUSTMENT (item remains BREAK, not MATCHED_*)
+        String propBody = mockMvc.perform(post("/api/v1/triage/breaks/{id}", originalBreakId)
+                        .header("Authorization", makerBearer))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String proposalId = objectMapper.readTree(propBody).get("id").asText();
+
+        String appBody = mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "proposalId": "%s",
+                                  "makerUserId": "ops.alice",
+                                  "makerComment": "Approve under RAZORPAY"
+                                }
+                                """.formatted(proposalId)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String approvalId = objectMapper.readTree(appBody).get("id").asText();
+
+        mockMvc.perform(post("/api/v1/approvals/{id}/decision", approvalId)
+                        .header("Authorization", checkerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "checkerUserId": "lead.bob",
+                                  "decision": "APPROVE",
+                                  "checkerComment": "Approved"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED_AND_POSTED"));
+
+        // Resubmit SAME reference under alias RAZORPAY_SETTLEMENT -> must be DUPLICATE_SETTLEMENT and blocked
+        String aliasBody = """
+                {
+                  "batchReference": "BATCH-AL-2-%s",
+                  "sourceProvider": "RAZORPAY_SETTLEMENT",
+                  "items": [
+                    {
+                      "externalReference": "%s",
+                      "settledAmountPaise": 15000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "ALIAS RESUBMIT %s"
+                    }
+                  ]
+                }
+                """.formatted(UUID.randomUUID().toString().substring(0, 6), sharedRef, Instant.now(), sharedRef);
+
+        MvcResult aliasRes = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aliasBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReconciliationBreakView aliasBreak = objectMapper.readValue(
+                aliasRes.getResponse().getContentAsString(), ReconciliationBatchSummary.class).breaks().get(0);
+        assertThat(aliasBreak.breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        // Unrelated provider STRIPE with same adjustment-resolved reference stays MISSING_INTERNAL_ENTRY & unblocked
+        String stripeBody = """
+                {
+                  "batchReference": "BATCH-AL-3-%s",
+                  "sourceProvider": "STRIPE",
+                  "items": [
+                    {
+                      "externalReference": "%s",
+                      "settledAmountPaise": 15000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "STRIPE INDEPENDENT %s"
+                    }
+                  ]
+                }
+                """.formatted(UUID.randomUUID().toString().substring(0, 6), sharedRef, Instant.now(), sharedRef);
+
+        MvcResult stripeRes = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(stripeBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReconciliationBreakView stripeBreak = objectMapper.readValue(
+                stripeRes.getResponse().getContentAsString(), ReconciliationBatchSummary.class).breaks().get(0);
+        assertThat(stripeBreak.breakReason()).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY);
+
+        String sProp = mockMvc.perform(post("/api/v1/triage/breaks/{id}", stripeBreak.id())
+                        .header("Authorization", makerBearer))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String sPropId = objectMapper.readTree(sProp).get("id").asText();
+
+        mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "proposalId": "%s",
+                                  "makerUserId": "ops.alice",
+                                  "makerComment": "Unrelated provider adjustment"
+                                }
+                                """.formatted(sPropId)))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void atomicBatchCounterUpdateUnderConcurrentReversalsAndStrictMatchedJournalLookup() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        AccountView clearing = ledgerFacade.createAccount(
+                "CONC-CLR-" + suffix, "Clearing", AccountType.ASSET, "INR");
+        AccountView payable = ledgerFacade.createAccount(
+                "CONC-PAY-" + suffix, "Payable", AccountType.LIABILITY, "INR");
+
+        String sharedRef = "SHARED-CONC-" + suffix;
+        var pay1 = postPayment("CONC-P1-" + suffix, 20_000L, clearing.id(), payable.id());
+        var pay2 = postPayment("CONC-P2-" + suffix, 30_000L, clearing.id(), payable.id());
+        var paySharedOther = postPayment(sharedRef, 40_000L, clearing.id(), payable.id());
+
+        ReconciliationBatchSummary sharedBatch = reconciliationFacade.processJsonBatch(
+                "BATCH-CONC-" + suffix,
+                "RAZORPAY_SETTLEMENT",
+                null,
+                List.of(
+                        new SettlementBatchItemInput(
+                                "CONC-P1-" + suffix, 20_000L, 0L, "INR",
+                                pay1.createdAt().plus(1, ChronoUnit.HOURS), "MATCH 1"),
+                        new SettlementBatchItemInput(
+                                "CONC-P2-" + suffix, 30_000L, 0L, "INR",
+                                pay2.createdAt().plus(1, ChronoUnit.HOURS), "MATCH 2")
+                ),
+                "ops.alice"
+        );
+        assertThat(sharedBatch.matchedExactCount()).isEqualTo(2);
+        assertThat(sharedBatch.breakCount()).isZero();
+
+        // Separate batch/item sharing externalReference string with another provider journal
+        ReconciliationBatchSummary otherBatch = reconciliationFacade.processJsonBatch(
+                "BATCH-OTHER-REF-" + suffix,
+                "STRIPE",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        sharedRef, 40_000L, 0L, "INR",
+                        paySharedOther.createdAt().plus(1, ChronoUnit.HOURS), "MATCH OTHER")),
+                "ops.alice"
+        );
+        assertThat(otherBatch.matchedExactCount()).isEqualTo(1);
+
+        // Reversing pay1 (even with referenceId passed) must NOT disturb paySharedOther matched item
+        int untouched = reconciliationFacade.reopenSettlementForReversedJournal(
+                UUID.randomUUID(), sharedRef, "Same ref string different journal");
+        assertThat(untouched).isZero();
+        assertThat(reconciliationFacade.getBatch(otherBatch.id()).matchedExactCount()).isEqualTo(1);
+
+        // Concurrent reversals of pay1 & pay2 in same batch must preserve exact decrements & break increments
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> f1 = executor.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return reconciliationFacade.reopenSettlementForReversedJournal(
+                        pay1.journalEntryId(), "CONC-P1-" + suffix, "Concurrent rev 1");
+            });
+            Future<Integer> f2 = executor.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return reconciliationFacade.reopenSettlementForReversedJournal(
+                        pay2.journalEntryId(), "CONC-P2-" + suffix, "Concurrent rev 2");
+            });
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+            assertThat(f1.get(15, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(f2.get(15, TimeUnit.SECONDS)).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        ReconciliationBatchSummary after = reconciliationFacade.getBatch(sharedBatch.id());
+        assertThat(after.matchedExactCount()).isZero();
+        assertThat(after.breakCount()).isEqualTo(2);
     }
 
     private PostedJournalResult postPayment(
