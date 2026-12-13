@@ -43,4 +43,6 @@ public interface ReconciliationFacade {
     void transitionBreakStatus(UUID breakId, BreakStatus expectedCurrentStatus, BreakStatus newStatus);
 
     ReconciliationBreakView dismissDuplicateBreak(UUID breakId);
+
+    int reopenSettlementForReversedJournal(UUID reversedJournalId, String referenceId, String reversalReason);
 }

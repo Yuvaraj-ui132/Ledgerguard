@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -250,5 +252,93 @@ class JournalReversalSeparationTest {
         assertThatThrownBy(() -> ledgerService.rejectReversal(requestId, "Duplicate reject"))
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("terminal status");
+    }
+
+    @Test
+    void enforcesSeniorCheckerOrAdminThresholdAboveFiveThousandRupeesOnReversalApproval() {
+        UUID highValueJournalId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
+        UUID clearingId = UUID.randomUUID();
+        UUID payableId = UUID.randomUUID();
+
+        ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
+        LedgerService seniorGuardedLedger = new LedgerService(
+                accountRepository,
+                journalEntryRepository,
+                journalPostingRepository,
+                mock(OutboxPublisher.class),
+                auditRecorder,
+                new AuditHelper(),
+                reversalRequestRepository,
+                eventPublisher,
+                LedgerService.DEFAULT_SENIOR_APPROVAL_THRESHOLD_PAISE
+        );
+
+        JournalEntryEntity highValuePayment = new JournalEntryEntity(
+                "PAY-HIGH-6000",
+                "High value ₹6,000 capture",
+                EntryType.PAYMENT,
+                "INR",
+                JournalStatus.POSTED,
+                "svc.ingestion",
+                Instant.now()
+        );
+        ReflectionTestUtils.setField(highValuePayment, "id", highValueJournalId);
+
+        JournalReversalRequestEntity pendingReq = new JournalReversalRequestEntity(
+                highValueJournalId,
+                "Refund above senior threshold",
+                ReversalRequestStatus.PENDING,
+                "ops.alice",
+                Instant.now()
+        );
+        ReflectionTestUtils.setField(pendingReq, "id", requestId);
+
+        AccountEntity clearing = new AccountEntity("CLR-HV", "Clearing", AccountType.ASSET, "INR", false, Instant.now());
+        ReflectionTestUtils.setField(clearing, "id", clearingId);
+        clearing.setBalancePaise(600_000L);
+        AccountEntity payable = new AccountEntity("PAY-HV", "Payable", AccountType.LIABILITY, "INR", false, Instant.now());
+        ReflectionTestUtils.setField(payable, "id", payableId);
+        payable.setBalancePaise(600_000L);
+
+        List<JournalPostingEntity> postings = List.of(
+                new JournalPostingEntity(highValueJournalId, clearingId, PostingDirection.DEBIT, 600_000L, "INR", Instant.now()),
+                new JournalPostingEntity(highValueJournalId, payableId, PostingDirection.CREDIT, 600_000L, "INR", Instant.now())
+        );
+
+        when(journalEntryRepository.findByReferenceIdIgnoreCase(any())).thenReturn(Optional.empty());
+        when(reversalRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(pendingReq));
+        when(journalEntryRepository.findByIdForUpdate(highValueJournalId)).thenReturn(Optional.of(highValuePayment));
+        when(journalEntryRepository.existsByReversedJournalId(highValueJournalId)).thenReturn(false);
+        when(journalPostingRepository.findByJournalEntryIdIn(List.of(highValueJournalId))).thenReturn(postings);
+        when(accountRepository.findAllByIdInOrderByIdAsc(anyList())).thenReturn(List.of(clearing, payable));
+        when(journalEntryRepository.save(any())).thenAnswer(inv -> {
+            JournalEntryEntity saved = inv.getArgument(0);
+            if (saved.getId() == null) {
+                ReflectionTestUtils.setField(saved, "id", UUID.randomUUID());
+            }
+            return saved;
+        });
+        when(journalPostingRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+
+        // 1. Plain OPS_CHECKER cannot approve reversal above 500,000 paise (₹5,000)
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "lead.bob",
+                "N/A",
+                List.of(new SimpleGrantedAuthority("ROLE_OPS_CHECKER"))
+        ));
+        assertThatThrownBy(() -> seniorGuardedLedger.approveReversal(requestId, "rev-hv-403"))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("SENIOR_CHECKER");
+
+        // 2. SENIOR_CHECKER succeeds and publishes JournalReversedEvent
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "senior.priya",
+                "N/A",
+                List.of(new SimpleGrantedAuthority("ROLE_SENIOR_CHECKER"))
+        ));
+        JournalEntryResponse reversed = seniorGuardedLedger.approveReversal(requestId, "rev-hv-ok");
+        assertThat(reversed.entryType()).isEqualTo(EntryType.REVERSAL);
+        verify(eventPublisher).publishEvent(any(JournalReversedEvent.class));
     }
 }

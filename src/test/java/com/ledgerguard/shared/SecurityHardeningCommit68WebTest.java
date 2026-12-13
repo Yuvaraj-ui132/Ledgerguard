@@ -16,6 +16,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,6 +43,18 @@ class SecurityHardeningCommit68WebTest {
         assertThat(demoRunbook)
                 .contains("POST_UNMATCHED_SETTLEMENT_CREDIT")
                 .doesNotContain("BOOK_TO_SUSPENSE");
+
+        // Verify all GitHub Actions uses: statements are pinned to 40-char commit SHAs
+        List<String> ciUsesLines = Files.readAllLines(Path.of(".github/workflows/ci.yml")).stream()
+                .map(String::trim)
+                .filter(line -> line.startsWith("uses:") || line.startsWith("- uses:"))
+                .toList();
+        assertThat(ciUsesLines).hasSizeGreaterThanOrEqualTo(7);
+        for (String line : ciUsesLines) {
+            assertThat(line)
+                    .as("Expected 40-char SHA pin in CI workflow line: %s", line)
+                    .matches("(?:-\\s+)?uses:\\s+[^@\\s]+@[0-9a-f]{40}(\\s+#.*)?");
+        }
 
         new WebApplicationContextRunner()
                 .withUserConfiguration(CspAndDevAuthTestConfig.class)

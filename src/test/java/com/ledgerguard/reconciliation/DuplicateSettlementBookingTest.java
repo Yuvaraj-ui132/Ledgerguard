@@ -3,6 +3,7 @@ package com.ledgerguard.reconciliation;
 import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.JournalReversedEvent;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
@@ -208,5 +209,78 @@ class DuplicateSettlementBookingTest {
         assertThatThrownBy(() -> engine.dismissDuplicateBreak(dupBreakId))
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("terminal status");
+    }
+
+    @Test
+    void rejectsUnlistedProviderAndNormalizesCaseTrimmedProvider() {
+        assertThatThrownBy(() -> engine.processJsonBatch(
+                "BATCH-BAD-PROV",
+                "razorpay2",
+                null,
+                List.of(new SettlementBatchItemInput("TXN-BAD-1", 10_000L, 0L, "INR", Instant.now(), "BAD PROVIDER")),
+                "ops.alice"
+        ))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Unsupported settlement sourceProvider")
+                .hasMessageContaining("razorpay2");
+
+        ReconciliationBatchSummary normalizedBatch = engine.processJsonBatch(
+                "BATCH-NORM-PROV",
+                "  razorpay ",
+                null,
+                List.of(new SettlementBatchItemInput("TXN-NORM-1", 10_000L, 0L, "INR", Instant.now(), "NORMALIZED")),
+                "ops.alice"
+        );
+        assertThat(normalizedBatch.sourceProvider()).isEqualTo("RAZORPAY");
+    }
+
+    @Test
+    void reopensMatchedSettlementItemAndRaisesOpenBreakWhenPaymentJournalIsReversed() {
+        UUID reversedJournalId = UUID.randomUUID();
+        UUID batchId = UUID.randomUUID();
+        UUID itemId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+
+        SettlementItemEntity matchedItem = new SettlementItemEntity(
+                batchId, 1, "PAY-MATCHED-REOPEN", 40_000L, 0L, "INR", Instant.now(), "RAZORPAY MATCHED TXN");
+        ReflectionTestUtils.setField(matchedItem, "id", itemId);
+        matchedItem.setMatchStatus(MatchStatus.MATCHED_EXACT);
+        matchedItem.setMatchedJournalEntryId(reversedJournalId);
+
+        when(itemRepository.findMatchedItemsForReversedJournal(reversedJournalId, "PAY-MATCHED-REOPEN"))
+                .thenReturn(List.of(matchedItem));
+        when(breakRepository.findBySettlementItemId(itemId)).thenReturn(Optional.empty());
+        when(breakRepository.save(any())).thenAnswer(inv -> {
+            ReconciliationBreakEntity saved = inv.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", breakId);
+            return saved;
+        });
+        when(batchRepository.findById(batchId)).thenReturn(Optional.empty());
+
+        engine.onJournalReversed(new JournalReversedEvent(
+                reversedJournalId,
+                UUID.randomUUID(),
+                "PAY-MATCHED-REOPEN",
+                EntryType.PAYMENT,
+                "Customer refund after settlement",
+                Instant.now()
+        ));
+
+        assertThat(matchedItem.getMatchStatus()).isEqualTo(MatchStatus.BREAK);
+        assertThat(matchedItem.getMatchedJournalEntryId()).isNull();
+        assertThat(matchedItem.getMatchNotes()).contains("PAY-MATCHED-REOPEN").contains("Customer refund after settlement");
+
+        ArgumentCaptor<ReconciliationBreakEntity> breakCaptor = ArgumentCaptor.forClass(ReconciliationBreakEntity.class);
+        verify(breakRepository).save(breakCaptor.capture());
+        assertThat(breakCaptor.getValue().getStatus()).isEqualTo(BreakStatus.OPEN);
+        assertThat(breakCaptor.getValue().getBreakReason()).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY);
+        assertThat(breakCaptor.getValue().getVariancePaise()).isEqualTo(40_000L);
+
+        verify(auditRecorder).recordEvent(
+                eq("RECONCILIATION_BREAK_REOPENED"),
+                eq("RECONCILIATION_BREAK"),
+                eq(breakId),
+                any()
+        );
     }
 }

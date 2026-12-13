@@ -154,7 +154,7 @@ public class JwtTokenService {
             }
 
             Object issObj = claims.get("iss");
-            if (issObj != null && !expectedIssuer.equals(issObj.toString())) {
+            if (!(issObj instanceof String iss) || !expectedIssuer.equals(iss)) {
                 return Optional.empty();
             }
 

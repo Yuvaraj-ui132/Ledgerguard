@@ -12,6 +12,11 @@ import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
 import com.ledgerguard.ledger.ReversalRequestStatus;
 import com.ledgerguard.ledger.ReversalRequestView;
+import com.ledgerguard.reconciliation.BreakReason;
+import com.ledgerguard.reconciliation.BreakStatus;
+import com.ledgerguard.reconciliation.MatchStatus;
+import com.ledgerguard.reconciliation.ReconciliationFacade;
+import com.ledgerguard.reconciliation.SettlementBatchItemInput;
 import com.ledgerguard.shared.BusinessRuleViolationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -67,6 +72,9 @@ class JournalReversalIT {
 
     @Autowired
     private LedgerFacade ledgerFacade;
+
+    @Autowired
+    private ReconciliationFacade reconciliationFacade;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -348,5 +356,95 @@ class JournalReversalIT {
                 .andExpect(jsonPath("$.status").value(422));
 
         assertThat(ledgerFacade.getAccount(cashAsset.id()).balancePaise()).isEqualTo(10_000L);
+    }
+
+    @Test
+    void enforcesSeniorCheckerThresholdAbove5000RupeesAndReopensMatchedSettlementOnReversal() throws Exception {
+        String makerBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER");
+        String checkerBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
+        String seniorBearer = TestJwtFactory.bearer("senior.priya", "SENIOR_CHECKER");
+
+        AccountView clearingAsset = ledgerFacade.createAccount(
+                "REV-HV-CLR-" + UUID.randomUUID().toString().substring(0, 8),
+                "HV Clearing",
+                AccountType.ASSET,
+                "INR"
+        );
+        AccountView merchantPayable = ledgerFacade.createAccount(
+                "REV-HV-MER-" + UUID.randomUUID().toString().substring(0, 8),
+                "HV Merchant Payable",
+                AccountType.LIABILITY,
+                "INR"
+        );
+
+        String payRef = "PAY-HV-" + UUID.randomUUID().toString().substring(0, 8);
+        PostedJournalResult highPayment = ledgerFacade.postJournalEntry(new PostJournalCommand(
+                payRef,
+                "High value matched payment",
+                EntryType.PAYMENT,
+                "svc.ingestion",
+                List.of(
+                        new PostingCommand(clearingAsset.id(), PostingDirection.DEBIT, 600_000L),
+                        new PostingCommand(merchantPayable.id(), PostingDirection.CREDIT, 600_000L)
+                )
+        ));
+
+        // Match this high-value payment in a settlement batch first
+        var batch = reconciliationFacade.processJsonBatch(
+                "BATCH-HV-REOPEN-" + UUID.randomUUID().toString().substring(0, 6),
+                "RAZORPAY",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        payRef,
+                        600_000L,
+                        0L,
+                        "INR",
+                        highPayment.createdAt(),
+                        "EXACT MATCH FOR " + payRef
+                )),
+                "ops.alice"
+        );
+        assertThat(batch.matchedExactCount()).isEqualTo(1);
+        UUID itemId = batch.items().get(0).id();
+
+        MvcResult reqRes = mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", highPayment.journalEntryId())
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "reason": "Chargeback after settlement match" }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReversalRequestView reversalReq = objectMapper.readValue(
+                reqRes.getResponse().getContentAsString(),
+                ReversalRequestView.class
+        );
+
+        // Plain OPS_CHECKER cannot approve > 500,000 paise -> 403 Forbidden
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalReq.id())
+                        .header("Authorization", checkerBearer)
+                        .header("Idempotency-Key", "rev-hv-chk-403-" + UUID.randomUUID()))
+                .andExpect(status().isForbidden());
+
+        // SENIOR_CHECKER approves -> 201 Created, matched settlement reopens to BREAK + OPEN break row
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalReq.id())
+                        .header("Authorization", seniorBearer)
+                        .header("Idempotency-Key", "rev-hv-sen-201-" + UUID.randomUUID()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryType").value("REVERSAL"));
+
+        String itemStatus = jdbcTemplate.queryForObject(
+                "SELECT match_status FROM settlement_items WHERE id = ?",
+                String.class,
+                itemId
+        );
+        assertThat(itemStatus).isEqualTo(MatchStatus.BREAK.name());
+
+        var reopenedBreak = jdbcTemplate.queryForMap(
+                "SELECT break_reason, status FROM reconciliation_breaks WHERE settlement_item_id = ?",
+                itemId
+        );
+        assertThat(reopenedBreak.get("break_reason")).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY.name());
+        assertThat(reopenedBreak.get("status")).isEqualTo(BreakStatus.OPEN.name());
     }
 }

@@ -56,4 +56,6 @@ interface ReconciliationBreakRepository extends JpaRepository<ReconciliationBrea
     Page<ReconciliationBreakEntity> findByBatchId(UUID batchId, Pageable pageable);
 
     Page<ReconciliationBreakEntity> findByStatus(BreakStatus status, Pageable pageable);
+
+    Optional<ReconciliationBreakEntity> findBySettlementItemId(UUID settlementItemId);
 }

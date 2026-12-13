@@ -44,4 +44,21 @@ interface SettlementItemRepository extends JpaRepository<SettlementItemEntity, U
     boolean existsMatchedSettlementForProviderReference(
             @Param("sourceProvider") String sourceProvider,
             @Param("externalReference") String externalReference);
+
+    @Query("""
+            SELECT s
+            FROM SettlementItemEntity s
+            WHERE s.matchStatus IN (
+                com.ledgerguard.reconciliation.MatchStatus.MATCHED_EXACT,
+                com.ledgerguard.reconciliation.MatchStatus.MATCHED_FEE_ADJUSTED,
+                com.ledgerguard.reconciliation.MatchStatus.MATCHED_FUZZY_WINDOW
+            )
+              AND (
+                s.matchedJournalEntryId = :journalId
+                OR (:referenceId IS NOT NULL AND LOWER(TRIM(s.externalReference)) = LOWER(TRIM(:referenceId)))
+              )
+            """)
+    List<SettlementItemEntity> findMatchedItemsForReversedJournal(
+            @Param("journalId") UUID journalId,
+            @Param("referenceId") String referenceId);
 }

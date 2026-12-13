@@ -8,12 +8,18 @@ import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import java.util.LinkedHashMap;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,6 +43,8 @@ import java.util.stream.Collectors;
 @Service
 class LedgerService implements LedgerFacade {
 
+    static final long DEFAULT_SENIOR_APPROVAL_THRESHOLD_PAISE = 500_000L;
+
     private final AccountRepository accountRepository;
     private final JournalEntryRepository journalEntryRepository;
     private final JournalPostingRepository journalPostingRepository;
@@ -45,6 +53,8 @@ class LedgerService implements LedgerFacade {
     private final AuditHelper auditHelper;
     private final LedgerGuardMetrics metrics;
     private final JournalReversalRequestRepository reversalRequestRepository;
+    private final ApplicationEventPublisher eventPublisher;
+    private final long seniorApprovalThresholdPaise;
 
     LedgerService(
             AccountRepository accountRepository,
@@ -54,7 +64,7 @@ class LedgerService implements LedgerFacade {
             AuditRecorder auditRecorder,
             AuditHelper auditHelper) {
         this(accountRepository, journalEntryRepository, journalPostingRepository,
-                outboxPublisher, auditRecorder, auditHelper, null, null);
+                outboxPublisher, auditRecorder, auditHelper, null, null, null, DEFAULT_SENIOR_APPROVAL_THRESHOLD_PAISE);
     }
 
     LedgerService(
@@ -66,7 +76,22 @@ class LedgerService implements LedgerFacade {
             AuditHelper auditHelper,
             JournalReversalRequestRepository reversalRequestRepository) {
         this(accountRepository, journalEntryRepository, journalPostingRepository,
-                outboxPublisher, auditRecorder, auditHelper, null, reversalRequestRepository);
+                outboxPublisher, auditRecorder, auditHelper, null, reversalRequestRepository, null, DEFAULT_SENIOR_APPROVAL_THRESHOLD_PAISE);
+    }
+
+    LedgerService(
+            AccountRepository accountRepository,
+            JournalEntryRepository journalEntryRepository,
+            JournalPostingRepository journalPostingRepository,
+            OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
+            AuditHelper auditHelper,
+            JournalReversalRequestRepository reversalRequestRepository,
+            ApplicationEventPublisher eventPublisher,
+            long seniorApprovalThresholdPaise) {
+        this(accountRepository, journalEntryRepository, journalPostingRepository,
+                outboxPublisher, auditRecorder, auditHelper, null, reversalRequestRepository,
+                eventPublisher, seniorApprovalThresholdPaise);
     }
 
     @Autowired
@@ -78,7 +103,10 @@ class LedgerService implements LedgerFacade {
             AuditRecorder auditRecorder,
             AuditHelper auditHelper,
             @Autowired(required = false) LedgerGuardMetrics metrics,
-            @Autowired(required = false) JournalReversalRequestRepository reversalRequestRepository) {
+            @Autowired(required = false) JournalReversalRequestRepository reversalRequestRepository,
+            @Autowired(required = false) ApplicationEventPublisher eventPublisher,
+            @Value("${ledgerguard.approval.senior-threshold-paise:" + DEFAULT_SENIOR_APPROVAL_THRESHOLD_PAISE + "}")
+            long seniorApprovalThresholdPaise) {
         this.accountRepository = accountRepository;
         this.journalEntryRepository = journalEntryRepository;
         this.journalPostingRepository = journalPostingRepository;
@@ -87,6 +115,8 @@ class LedgerService implements LedgerFacade {
         this.auditHelper = auditHelper;
         this.metrics = metrics;
         this.reversalRequestRepository = reversalRequestRepository;
+        this.eventPublisher = eventPublisher;
+        this.seniorApprovalThresholdPaise = seniorApprovalThresholdPaise;
     }
 
     @Override
@@ -369,6 +399,18 @@ class LedgerService implements LedgerFacade {
             throw new IllegalStateException("Original journal entry has fewer than 2 postings: " + originalJournalId);
         }
 
+        long grossAmountPaise = originalPostings.stream()
+                .filter(p -> p.getDirection() == PostingDirection.DEBIT)
+                .mapToLong(JournalPostingEntity::getAmountPaise)
+                .reduce(0L, Math::addExact);
+        if (grossAmountPaise > seniorApprovalThresholdPaise && !hasSeniorApprovalAuthority()) {
+            throw new AccessDeniedException(
+                    "Reversal of high-value journal " + originalJournalId + " (" + grossAmountPaise
+                            + " paise > senior threshold " + seniorApprovalThresholdPaise
+                            + " paise) requires SENIOR_CHECKER or ADMIN role"
+            );
+        }
+
         String originalCurrency = normalizeCurrency(originalEntry.getCurrency());
         List<PostingCommand> flippedPostings = originalPostings.stream()
                 .map(p -> new PostingCommand(
@@ -431,10 +473,31 @@ class LedgerService implements LedgerFacade {
         auditPayload.put("postings", response.postings());
         auditRecorder.recordEvent("JOURNAL_ENTRY_REVERSED", "JOURNAL_ENTRY", savedReversal.getId(), auditPayload);
 
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(new JournalReversedEvent(
+                    originalJournalId,
+                    savedReversal.getId(),
+                    originalEntry.getReferenceId(),
+                    originalEntry.getEntryType(),
+                    normalizedReason,
+                    now
+            ));
+        }
+
         if (metrics != null) {
             metrics.recordJournalPosted(savedReversal.getEntryType().name());
         }
         return response;
+    }
+
+    private static boolean hasSeniorApprovalAuthority() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(authority -> "ROLE_SENIOR_CHECKER".equals(authority) || "ROLE_ADMIN".equals(authority));
     }
 
     @Override

@@ -18,9 +18,15 @@ import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -129,6 +135,52 @@ class JwtSecurityBoundaryTest {
                 .andExpect(jsonPath("$.title").value("Access Denied"))
                 .andExpect(jsonPath("$.correlationId").value("sec-forbidden-403"))
                 .andExpect(jsonPath("$.timestamp").isNotEmpty());
+    }
+
+    @Test
+    void rejectsJwtMissingIssuerOrWithMismatchedIssuerWith401Unauthorized() throws Exception {
+        String missingIssuerToken = signCustomClaims(Map.of(
+                "sub", "ops.alice",
+                "roles", List.of("ROLE_OPS_MAKER"),
+                "iat", Instant.now().getEpochSecond(),
+                "exp", Instant.now().plusSeconds(3600).getEpochSecond()
+        ));
+        String wrongIssuerToken = signCustomClaims(new LinkedHashMap<>(Map.of(
+                "sub", "ops.alice",
+                "roles", List.of("ROLE_OPS_MAKER"),
+                "iss", "evil-idp",
+                "iat", Instant.now().getEpochSecond(),
+                "exp", Instant.now().plusSeconds(3600).getEpochSecond()
+        )));
+
+        assertThat(jwtTokenService.parseAndVerify(missingIssuerToken)).isEmpty();
+        assertThat(jwtTokenService.parseAndVerify(wrongIssuerToken)).isEmpty();
+
+        mockMvc.perform(get("/api/v1/accounts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + missingIssuerToken)
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "sec-missing-iss-401"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+
+        mockMvc.perform(get("/api/v1/accounts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + wrongIssuerToken)
+                        .header(CorrelationIdFilter.CORRELATION_ID_HEADER, "sec-wrong-iss-401"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+    }
+
+    private String signCustomClaims(Map<String, Object> claims) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Base64.Encoder enc = Base64.getUrlEncoder().withoutPadding();
+        String h = enc.encodeToString(mapper.writeValueAsBytes(Map.of("alg", "HS256", "typ", "JWT")));
+        String p = enc.encodeToString(mapper.writeValueAsBytes(claims));
+        String input = h + "." + p;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(
+                "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes".getBytes(StandardCharsets.UTF_8),
+                "HmacSHA256"
+        ));
+        return input + "." + enc.encodeToString(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Configuration
