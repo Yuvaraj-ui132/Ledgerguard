@@ -5,9 +5,6 @@ import com.ledgerguard.shared.AuditHelper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,7 +25,6 @@ public class OutboxRelayWorker {
     private final ObjectMapper objectMapper;
     private final AuditHelper auditHelper;
 
-    @Scheduled(fixedDelayString = "${ledgerguard.outbox.poll-ms:500}")
     @Transactional
     public void relayPendingEvents() {
         List<OutboxEventEntity> batch = outboxEventRepository.findPendingBatchForUpdate();
@@ -89,14 +85,5 @@ public class OutboxRelayWorker {
         }
         String raw = sb.toString().replace("\u0000", "");
         return raw.length() <= MAX_ERROR_LENGTH ? raw : raw.substring(0, MAX_ERROR_LENGTH);
-    }
-
-    @Configuration
-    @EnableScheduling
-    @ConditionalOnProperty(
-            name = {"ledgerguard.outbox.enabled", "ledgerguard.outbox.scheduling-enabled"},
-            havingValue = "true",
-            matchIfMissing = true)
-    static class OutboxSchedulingConfig {
     }
 }
