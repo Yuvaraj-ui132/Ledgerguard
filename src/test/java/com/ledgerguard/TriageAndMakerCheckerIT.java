@@ -91,13 +91,13 @@ class TriageAndMakerCheckerIT {
     @Test
     void enforcesGuardrailsSegregationOfDutiesAndPostsApprovedAdjustment() throws Exception {
         AccountView gatewayClearing = ledgerFacade.createAccount(
-                "TRIAGE-GW-" + UUID.randomUUID().toString().substring(0, 8),
+                "DEMO_SETTLEMENT_CLEARING",
                 "Gateway Clearing",
                 AccountType.ASSET,
                 "INR"
         );
         AccountView pgFeesExpense = ledgerFacade.createAccount(
-                "TRIAGE-FEE-" + UUID.randomUUID().toString().substring(0, 8),
+                "DEMO_GATEWAY_FEE_EXPENSE",
                 "Payment Gateway Fees",
                 AccountType.EXPENSE,
                 "INR"

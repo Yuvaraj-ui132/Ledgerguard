@@ -95,9 +95,9 @@ class AdjustmentReversalLifecycleIT {
     void fullCycleReversalSupersedesApprovalInvalidatesMemoryReopensBreakAndPostsCorrectedAdjustment() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         AccountView clearing = ledgerFacade.createAccount(
-                "REV-CLR-" + suffix, "Clearing", AccountType.ASSET, "INR");
+                "DEMO_SETTLEMENT_CLEARING", "Clearing", AccountType.ASSET, "INR");
         AccountView feeExpense = ledgerFacade.createAccount(
-                "REV-FEE-" + suffix, "Fee Expense", AccountType.EXPENSE, "INR");
+                "DEMO_GATEWAY_FEE_EXPENSE", "Fee Expense", AccountType.EXPENSE, "INR");
         AccountView merchantPayable = ledgerFacade.createAccount(
                 "REV-MER-" + suffix, "Merchant Payable", AccountType.LIABILITY, "INR");
 

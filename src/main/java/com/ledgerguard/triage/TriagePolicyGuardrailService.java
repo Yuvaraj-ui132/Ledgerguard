@@ -26,20 +26,46 @@ class TriagePolicyGuardrailService {
     static final long HIGH_VALUE_THRESHOLD_PAISE = 500_000L; // ₹5,000.00
 
     private final long seniorApprovalThresholdPaise;
+    private final String suspenseAccountCode;
+    private final String clearingAccountCode;
+    private final String feeAccountCode;
 
     TriagePolicyGuardrailService() {
-        this(HIGH_VALUE_THRESHOLD_PAISE);
+        this(
+                HIGH_VALUE_THRESHOLD_PAISE,
+                DeterministicTriageModelClient.DEFAULT_SUSPENSE_ACCOUNT_CODE,
+                DeterministicTriageModelClient.DEFAULT_CLEARING_ACCOUNT_CODE,
+                DeterministicTriageModelClient.DEFAULT_FEE_ACCOUNT_CODE
+        );
+    }
+
+    TriagePolicyGuardrailService(long seniorApprovalThresholdPaise) {
+        this(
+                seniorApprovalThresholdPaise,
+                DeterministicTriageModelClient.DEFAULT_SUSPENSE_ACCOUNT_CODE,
+                DeterministicTriageModelClient.DEFAULT_CLEARING_ACCOUNT_CODE,
+                DeterministicTriageModelClient.DEFAULT_FEE_ACCOUNT_CODE
+        );
     }
 
     @Autowired
     TriagePolicyGuardrailService(
             @Value("${ledgerguard.approval.senior-threshold-paise:" + HIGH_VALUE_THRESHOLD_PAISE + "}")
-            long seniorApprovalThresholdPaise) {
+            long seniorApprovalThresholdPaise,
+            @Value("${ledgerguard.triage.suspense-account-code:" + DeterministicTriageModelClient.DEFAULT_SUSPENSE_ACCOUNT_CODE + "}")
+            String suspenseAccountCode,
+            @Value("${ledgerguard.triage.clearing-account-code:" + DeterministicTriageModelClient.DEFAULT_CLEARING_ACCOUNT_CODE + "}")
+            String clearingAccountCode,
+            @Value("${ledgerguard.triage.fee-account-code:" + DeterministicTriageModelClient.DEFAULT_FEE_ACCOUNT_CODE + "}")
+            String feeAccountCode) {
         if (seniorApprovalThresholdPaise <= 0) {
             throw new IllegalArgumentException(
                     "ledgerguard.approval.senior-threshold-paise must be positive: " + seniorApprovalThresholdPaise);
         }
         this.seniorApprovalThresholdPaise = seniorApprovalThresholdPaise;
+        this.suspenseAccountCode = normalizeConfiguredCode(suspenseAccountCode);
+        this.clearingAccountCode = normalizeConfiguredCode(clearingAccountCode);
+        this.feeAccountCode = normalizeConfiguredCode(feeAccountCode);
     }
 
     EvaluationResult evaluate(
@@ -81,6 +107,9 @@ class TriagePolicyGuardrailService {
         UUID creditId = rawOutput.creditAccountId();
 
         if (effectiveAction.requiresJournalPosting()) {
+            if (effectiveAction == ProposedAction.WRITE_OFF_VARIANCE) {
+                violations.add("WRITE_OFF_VARIANCE proposals are blocked until dedicated write-off accounts are configured");
+            }
             Map<UUID, AccountView> activeById = activeAccounts.stream()
                     .collect(Collectors.toMap(AccountView::id, Function.identity(), (a, b) -> a));
 
@@ -101,6 +130,7 @@ class TriagePolicyGuardrailService {
                         || !normalizeCurrency(creditAcct.currency()).equals(breakCurrency)) {
                     violations.add("Proposed account currencies must match break currency " + breakCurrency);
                 }
+                validateConfiguredPostingAccounts(effectiveAction, debitAcct, creditAcct, violations);
             }
 
             long maxAllowedVariance = Math.abs(breakView.variancePaise());
@@ -147,6 +177,48 @@ class TriagePolicyGuardrailService {
                 status,
                 notes
         );
+    }
+
+    private void validateConfiguredPostingAccounts(
+            ProposedAction action,
+            AccountView debitAcct,
+            AccountView creditAcct,
+            List<String> violations) {
+        switch (action) {
+            case POST_FEE_ADJUSTMENT -> {
+                requireAccountMatchesConfigured(action, "debit", debitAcct, feeAccountCode, "fee", violations);
+                requireAccountMatchesConfigured(action, "credit", creditAcct, clearingAccountCode, "clearing", violations);
+            }
+            case POST_UNMATCHED_SETTLEMENT_CREDIT -> {
+                requireAccountMatchesConfigured(action, "debit", debitAcct, clearingAccountCode, "clearing", violations);
+                requireAccountMatchesConfigured(action, "credit", creditAcct, suspenseAccountCode, "suspense", violations);
+            }
+            case WRITE_OFF_VARIANCE, ESCALATE_MANUAL_INVESTIGATION -> {
+                // WRITE_OFF_VARIANCE is already blocked above; escalation requires no posting accounts
+            }
+        }
+    }
+
+    private static void requireAccountMatchesConfigured(
+            ProposedAction action,
+            String leg,
+            AccountView account,
+            String configuredCode,
+            String roleName,
+            List<String> violations) {
+        if (configuredCode.isBlank()) {
+            violations.add("Configured triage " + roleName + " account code is blank; cannot approve " + action);
+            return;
+        }
+        String accountCode = normalizeConfiguredCode(account.code());
+        if (!accountCode.equalsIgnoreCase(configuredCode)) {
+            violations.add(action + " " + leg + " account code '" + (accountCode.isEmpty() ? "<blank>" : accountCode)
+                    + "' does not match configured " + roleName + " account code '" + configuredCode + "'");
+        }
+    }
+
+    private static String normalizeConfiguredCode(String code) {
+        return (code != null && !code.isBlank()) ? code.trim().toUpperCase(Locale.ROOT) : "";
     }
 
     private static String normalizeCurrency(String rawCurrency) {
