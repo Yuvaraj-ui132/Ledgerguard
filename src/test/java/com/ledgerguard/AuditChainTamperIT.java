@@ -128,7 +128,7 @@ class AuditChainTamperIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "code": "AUD-GW-01",
+                                  "code": "DEMO_SETTLEMENT_CLEARING",
                                   "name": "Audit Gateway Asset",
                                   "accountType": "ASSET",
                                   "currency": "INR"
@@ -137,10 +137,11 @@ class AuditChainTamperIT {
                 .andExpect(status().isCreated());
 
         AccountView gatewayAsset = ledgerFacade.listAccounts().stream()
-                .filter(a -> "AUD-GW-01".equals(a.code()))
+                .filter(a -> "DEMO_SETTLEMENT_CLEARING".equals(a.code()))
                 .findFirst()
                 .orElseThrow();
-        AccountView feeExpense = ledgerFacade.createAccount("AUD-FEE-01", "Gateway Fees", AccountType.EXPENSE, "INR");
+        AccountView feeExpense = ledgerFacade.createAccount(
+                "DEMO_GATEWAY_FEE_EXPENSE", "Gateway Fees", AccountType.EXPENSE, "INR");
         AccountView suspense = ledgerFacade.createAccount("AUD-SUSP-01", "Suspense", AccountType.LIABILITY, "INR");
 
         var pay = ledgerFacade.postJournalEntry(new PostJournalCommand(
