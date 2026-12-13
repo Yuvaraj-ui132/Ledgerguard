@@ -285,7 +285,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 || externalReference == null || externalReference.isBlank()) {
             return false;
         }
-        String canonicalProvider = canonicalProviderForDuplicate(normalizeAndValidateProvider(sourceProvider));
+        String canonicalProvider = canonicalProviderForDuplicate(sourceProvider);
         if (itemRepository.existsMatchedSettlementForProviderReference(canonicalProvider, externalReference)) {
             return true;
         }

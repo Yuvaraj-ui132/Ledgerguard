@@ -399,4 +399,31 @@ class DuplicateSettlementBookingTest {
                 any()
         );
     }
+
+    @Test
+    void hasSettledOrPendingDuplicateAllowsUnlistedStoredProviderWhileProcessBatchEnforcesAllowlist() {
+        UUID currentBreakId = UUID.randomUUID();
+        when(itemRepository.existsMatchedSettlementForProviderReference("LEGACY_GATEWAY", "LEG-1"))
+                .thenReturn(false);
+        when(breakRepository.existsSiblingBreakForProviderReferenceInStatus(
+                eq("LEGACY_GATEWAY"),
+                eq("LEG-1"),
+                eq(List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)),
+                eq(currentBreakId)))
+                .thenReturn(true);
+
+        assertThat(engine.hasSettledOrPendingDuplicate(currentBreakId, "legacy_gateway", "LEG-1"))
+                .isTrue();
+
+        assertThatThrownBy(() -> engine.processJsonBatch(
+                "BATCH-UNLISTED-UP",
+                "razorpay2",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "LEG-1", 10_000L, 0L, "INR", Instant.now(), "UNLISTED")),
+                "ops.alice"
+        ))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Unsupported settlement sourceProvider");
+    }
 }
