@@ -11,9 +11,12 @@ import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -53,7 +56,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "logging.level.org.springframework.transaction=DEBUG",
+        "logging.level.org.springframework.transaction.interceptor=TRACE",
+        "logging.level.org.springframework.orm.jpa=DEBUG",
+        "logging.level.org.hibernate.SQL=DEBUG",
+        "logging.level.org.hibernate.orm.jdbc.bind=TRACE"
+})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Testcontainers
@@ -63,6 +72,16 @@ class KafkaOutboxEndToEndIT {
     private static final Logger log = LoggerFactory.getLogger(KafkaOutboxEndToEndIT.class);
     private static final String OUTBOX_TOPIC = "ledgerguard.domain.events";
     private static final String CONSUMER_GROUP = "ledgerguard-outbox-consumer";
+
+    @BeforeAll
+    static void enableTransactionAndSqlDebugLogging() {
+        LoggingSystem loggingSystem = LoggingSystem.get(KafkaOutboxEndToEndIT.class.getClassLoader());
+        loggingSystem.setLogLevel("org.springframework.transaction", LogLevel.DEBUG);
+        loggingSystem.setLogLevel("org.springframework.transaction.interceptor", LogLevel.TRACE);
+        loggingSystem.setLogLevel("org.springframework.orm.jpa", LogLevel.DEBUG);
+        loggingSystem.setLogLevel("org.hibernate.SQL", LogLevel.DEBUG);
+        loggingSystem.setLogLevel("org.hibernate.orm.jdbc.bind", LogLevel.TRACE);
+    }
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -83,10 +102,6 @@ class KafkaOutboxEndToEndIT {
         registry.add("ledgerguard.outbox.enabled", () -> "true");
         registry.add("ledgerguard.outbox.scheduling-enabled", () -> "false");
         registry.add("ledgerguard.outbox.kafka-enabled", () -> "true");
-        registry.add("logging.level.org.springframework.transaction", () -> "DEBUG");
-        registry.add("logging.level.org.springframework.orm.jpa", () -> "DEBUG");
-        registry.add("logging.level.org.hibernate.SQL", () -> "DEBUG");
-        registry.add("logging.level.org.hibernate.orm.jdbc.bind", () -> "TRACE");
     }
 
     @Autowired
@@ -147,6 +162,18 @@ class KafkaOutboxEndToEndIT {
         assertThat(firstOutboxRow.get("status")).isEqualTo("PENDING");
 
         outboxRelayWorker.relayPendingEvents();
+
+        Map<String, Object> firstPostRelayRow = jdbcTemplate.queryForMap(
+                "SELECT status, retry_count, next_attempt_at, last_error FROM outbox_events WHERE id = ?",
+                firstEventId
+        );
+        log.info("Post-first-relay outbox row for {} on thread [{}]: status={}, retry_count={}, next_attempt_at={}, last_error={}",
+                firstEventId,
+                Thread.currentThread().getName(),
+                firstPostRelayRow.get("status"),
+                firstPostRelayRow.get("retry_count"),
+                firstPostRelayRow.get("next_attempt_at"),
+                firstPostRelayRow.get("last_error"));
 
         String firstStatusAfterRelay = jdbcTemplate.queryForObject(
                 "SELECT status FROM outbox_events WHERE id = ?",
