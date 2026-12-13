@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - fix/outbox-relay-scheduler
   pull_request:
     branches:
       - main
@@ -59,16 +58,21 @@ jobs:
       - name: Frontend Static JS Check
         run: node --check src/main/resources/static/js/console.js
 
-      - name: Non-Docker Scheduler & Modulith Verification
-        run: mvn test "-Dtest=OutboxRelaySchedulerTest,ModularityTests" -B
+      - name: Non-Docker Unit, WebMvc & Modulith Suite
+        run: mvn test "-Dtest=*Test,*Tests" -B
 
-      - name: Run KafkaOutboxEndToEndIT 30x in CI
-        run: |
-          mvn test-compile -B
-          for i in $(seq 1 30); do
-            echo "=== KafkaOutboxEndToEndIT iteration $i of 30 ==="
-            mvn test "-Dtest=KafkaOutboxEndToEndIT" -DfailIfNoTests=true -B || exit 1
-          done
+      - name: Full Maven & Testcontainers Suite
+        run: mvn test -B
+
+      - name: Trivy Filesystem Vulnerability Scan
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+          exit-code: '1'
 
       - name: Publish Test Report Artifact on Failure
         if: failure()
@@ -76,3 +80,23 @@ jobs:
         with:
           name: surefire-reports
           path: target/surefire-reports/
+
+  docker-build:
+    name: Multi-Stage Docker Image Build
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: false
+          tags: ledgerguard:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
