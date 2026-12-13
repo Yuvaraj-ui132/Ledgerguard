@@ -265,6 +265,150 @@ class ReconciliationEngineIT {
                 .containsExactly(BreakReason.DUPLICATE_SETTLEMENT, BreakReason.TIMESTAMP_OUT_OF_WINDOW);
     }
 
+    @Test
+    void blocksAdjustmentDuplicateAcrossProviderAliasesWhilePermittingUnrelatedProvider() throws Exception {
+        String makerBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER");
+        String checkerBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
+
+        ledgerFacade.createAccount("DEMO_SETTLEMENT_CLEARING", "Settlement Clearing", AccountType.ASSET, "INR");
+        ledgerFacade.createAccount("SUSPENSE-CLEARING", "Suspense Clearing", AccountType.LIABILITY, "INR");
+
+        String sharedRef = "ADJ-ALIAS-" + UUID.randomUUID().toString().substring(0, 8);
+        String batch1Body = """
+                {
+                  "batchReference": "BATCH-AL-1-%s",
+                  "sourceProvider": "RAZORPAY",
+                  "items": [
+                    {
+                      "externalReference": "%s",
+                      "settledAmountPaise": 15000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "NEFT INWARD UNMATCHED %s"
+                    }
+                  ]
+                }
+                """.formatted(UUID.randomUUID().toString().substring(0, 6), sharedRef, Instant.now(), sharedRef);
+
+        MvcResult b1Res = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(batch1Body))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID originalBreakId = objectMapper.readValue(
+                b1Res.getResponse().getContentAsString(), ReconciliationBatchSummary.class).breaks().get(0).id();
+
+        // Triage + Approve under RAZORPAY -> resolves break via ADJUSTMENT (item remains BREAK, not MATCHED_*)
+        String propBody = mockMvc.perform(post("/api/v1/triage/breaks/{id}", originalBreakId)
+                        .header("Authorization", makerBearer))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String proposalId = objectMapper.readTree(propBody).get("id").asText();
+
+        String appBody = mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "proposalId": "%s",
+                                  "makerUserId": "ops.alice",
+                                  "makerComment": "Approve under RAZORPAY"
+                                }
+                                """.formatted(proposalId)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String approvalId = objectMapper.readTree(appBody).get("id").asText();
+
+        mockMvc.perform(post("/api/v1/approvals/{id}/decision", approvalId)
+                        .header("Authorization", checkerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "checkerUserId": "lead.bob",
+                                  "decision": "APPROVE",
+                                  "checkerComment": "Approved"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED_AND_POSTED"));
+
+        // Resubmit SAME reference under alias RAZORPAY_SETTLEMENT -> must be DUPLICATE_SETTLEMENT and blocked
+        String aliasBody = """
+                {
+                  "batchReference": "BATCH-AL-2-%s",
+                  "sourceProvider": "RAZORPAY_SETTLEMENT",
+                  "items": [
+                    {
+                      "externalReference": "%s",
+                      "settledAmountPaise": 15000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "ALIAS RESUBMIT %s"
+                    }
+                  ]
+                }
+                """.formatted(UUID.randomUUID().toString().substring(0, 6), sharedRef, Instant.now(), sharedRef);
+
+        MvcResult aliasRes = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aliasBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReconciliationBreakView aliasBreak = objectMapper.readValue(
+                aliasRes.getResponse().getContentAsString(), ReconciliationBatchSummary.class).breaks().get(0);
+        assertThat(aliasBreak.breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        // Unrelated provider STRIPE with same adjustment-resolved reference stays MISSING_INTERNAL_ENTRY & unblocked
+        String stripeBody = """
+                {
+                  "batchReference": "BATCH-AL-3-%s",
+                  "sourceProvider": "STRIPE",
+                  "items": [
+                    {
+                      "externalReference": "%s",
+                      "settledAmountPaise": 15000,
+                      "reportedFeePaise": 0,
+                      "currency": "INR",
+                      "settledAt": "%s",
+                      "rawNarration": "STRIPE INDEPENDENT %s"
+                    }
+                  ]
+                }
+                """.formatted(UUID.randomUUID().toString().substring(0, 6), sharedRef, Instant.now(), sharedRef);
+
+        MvcResult stripeRes = mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(stripeBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReconciliationBreakView stripeBreak = objectMapper.readValue(
+                stripeRes.getResponse().getContentAsString(), ReconciliationBatchSummary.class).breaks().get(0);
+        assertThat(stripeBreak.breakReason()).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY);
+
+        String sProp = mockMvc.perform(post("/api/v1/triage/breaks/{id}", stripeBreak.id())
+                        .header("Authorization", makerBearer))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String sPropId = objectMapper.readTree(sProp).get("id").asText();
+
+        mockMvc.perform(post("/api/v1/approvals")
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "proposalId": "%s",
+                                  "makerUserId": "ops.alice",
+                                  "makerComment": "Unrelated provider adjustment"
+                                }
+                                """.formatted(sPropId)))
+                .andExpect(status().isCreated());
+    }
+
     private PostedJournalResult postPayment(
             String referenceId,
             long amountPaise,

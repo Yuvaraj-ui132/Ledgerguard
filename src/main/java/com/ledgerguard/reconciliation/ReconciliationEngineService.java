@@ -285,13 +285,13 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 || externalReference == null || externalReference.isBlank()) {
             return false;
         }
-        String normalizedProvider = normalizeAndValidateProvider(sourceProvider);
-        if (itemRepository.existsMatchedSettlementForProviderReference(normalizedProvider, externalReference)) {
+        String canonicalProvider = canonicalProviderForDuplicate(normalizeAndValidateProvider(sourceProvider));
+        if (itemRepository.existsMatchedSettlementForProviderReference(canonicalProvider, externalReference)) {
             return true;
         }
         UUID excludeId = currentBreakId != null ? currentBreakId : new UUID(0L, 0L);
         return breakRepository.existsSiblingBreakForProviderReferenceInStatus(
-                normalizedProvider,
+                canonicalProvider,
                 externalReference,
                 List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED),
                 excludeId);
@@ -543,10 +543,12 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
         Set<UUID> claimedJournalIds = new HashSet<>(itemRepository.findAllClaimedJournalEntryIds());
         Set<String> previouslyMatchedRefs = new HashSet<>(itemRepository.findAllPreviouslyMatchedExternalReferences());
-        Set<String> activeOrResolvedProviderRefKeys = new HashSet<>(
-                breakRepository.findProviderReferenceKeysByBreakStatusIn(
+        Set<String> activeOrResolvedProviderRefKeys = breakRepository.findProviderReferenceKeysByBreakStatusIn(
                         List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL,
-                                BreakStatus.RESOLVED)));
+                                BreakStatus.RESOLVED))
+                .stream()
+                .map(this::canonicalizeProviderRefKey)
+                .collect(Collectors.toCollection(HashSet::new));
 
         int exactCount = runPass1ExactMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
         int feeAdjustedCount = runPass2FeeAdjustedMatch(items, candidatesByRef, claimedJournalIds,
@@ -900,7 +902,34 @@ class ReconciliationEngineService implements ReconciliationFacade {
     }
 
     private String normalizeProviderRefKey(String sourceProvider, String externalReference) {
-        return sourceProvider.trim().toLowerCase(Locale.ROOT) + "|" + normalizeRef(externalReference);
+        return canonicalProviderForDuplicate(sourceProvider).toLowerCase(Locale.ROOT)
+                + "|" + normalizeRef(externalReference);
+    }
+
+    private String canonicalizeProviderRefKey(String rawKey) {
+        if (rawKey == null || rawKey.isBlank()) {
+            return "";
+        }
+        int sep = rawKey.indexOf('|');
+        if (sep < 0) {
+            return rawKey.trim().toLowerCase(Locale.ROOT);
+        }
+        return canonicalProviderForDuplicate(rawKey.substring(0, sep)).toLowerCase(Locale.ROOT)
+                + "|" + normalizeRef(rawKey.substring(sep + 1));
+    }
+
+    private static String canonicalProviderForDuplicate(String rawProvider) {
+        if (rawProvider == null) {
+            return "";
+        }
+        String upper = rawProvider.trim().toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "RAZORPAY_SETTLEMENT" -> "RAZORPAY";
+            case "STRIPE_US" -> "STRIPE";
+            case "CASHFREE_SETTLEMENT" -> "CASHFREE";
+            case "HDFC_NODAL", "HDFC_BANK_STATEMENT", "HDFC_CMS" -> "HDFC";
+            default -> upper;
+        };
     }
 
     private void validateItemInput(SettlementBatchItemInput input, int rowNum) {

@@ -21,7 +21,19 @@ interface ReconciliationBreakRepository extends JpaRepository<ReconciliationBrea
     Optional<ReconciliationBreakEntity> findByIdForUpdate(@Param("id") UUID id);
 
     @Query("""
-            SELECT DISTINCT CONCAT(LOWER(TRIM(sb.sourceProvider)), '|', LOWER(TRIM(si.externalReference)))
+            SELECT DISTINCT CONCAT(
+                CASE LOWER(TRIM(sb.sourceProvider))
+                    WHEN 'razorpay_settlement' THEN 'razorpay'
+                    WHEN 'stripe_us' THEN 'stripe'
+                    WHEN 'cashfree_settlement' THEN 'cashfree'
+                    WHEN 'hdfc_nodal' THEN 'hdfc'
+                    WHEN 'hdfc_bank_statement' THEN 'hdfc'
+                    WHEN 'hdfc_cms' THEN 'hdfc'
+                    ELSE LOWER(TRIM(sb.sourceProvider))
+                END,
+                '|',
+                LOWER(TRIM(si.externalReference))
+            )
             FROM ReconciliationBreakEntity b
             JOIN SettlementBatchEntity sb ON b.batchId = sb.id
             JOIN SettlementItemEntity si ON b.settlementItemId = si.id
@@ -34,7 +46,27 @@ interface ReconciliationBreakRepository extends JpaRepository<ReconciliationBrea
             FROM ReconciliationBreakEntity b
             JOIN SettlementBatchEntity sb ON b.batchId = sb.id
             JOIN SettlementItemEntity si ON b.settlementItemId = si.id
-            WHERE LOWER(TRIM(sb.sourceProvider)) = LOWER(TRIM(:sourceProvider))
+            WHERE (
+                CASE LOWER(TRIM(sb.sourceProvider))
+                    WHEN 'razorpay_settlement' THEN 'razorpay'
+                    WHEN 'stripe_us' THEN 'stripe'
+                    WHEN 'cashfree_settlement' THEN 'cashfree'
+                    WHEN 'hdfc_nodal' THEN 'hdfc'
+                    WHEN 'hdfc_bank_statement' THEN 'hdfc'
+                    WHEN 'hdfc_cms' THEN 'hdfc'
+                    ELSE LOWER(TRIM(sb.sourceProvider))
+                END
+            ) = (
+                CASE LOWER(TRIM(:sourceProvider))
+                    WHEN 'razorpay_settlement' THEN 'razorpay'
+                    WHEN 'stripe_us' THEN 'stripe'
+                    WHEN 'cashfree_settlement' THEN 'cashfree'
+                    WHEN 'hdfc_nodal' THEN 'hdfc'
+                    WHEN 'hdfc_bank_statement' THEN 'hdfc'
+                    WHEN 'hdfc_cms' THEN 'hdfc'
+                    ELSE LOWER(TRIM(:sourceProvider))
+                END
+            )
               AND LOWER(TRIM(si.externalReference)) = LOWER(TRIM(:externalReference))
               AND b.status IN :statuses
               AND b.id <> :excludeBreakId

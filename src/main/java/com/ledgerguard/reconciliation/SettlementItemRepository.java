@@ -33,7 +33,27 @@ interface SettlementItemRepository extends JpaRepository<SettlementItemEntity, U
             SELECT COUNT(s) > 0
             FROM SettlementItemEntity s
             JOIN SettlementBatchEntity sb ON s.batchId = sb.id
-            WHERE LOWER(TRIM(sb.sourceProvider)) = LOWER(TRIM(:sourceProvider))
+            WHERE (
+                CASE LOWER(TRIM(sb.sourceProvider))
+                    WHEN 'razorpay_settlement' THEN 'razorpay'
+                    WHEN 'stripe_us' THEN 'stripe'
+                    WHEN 'cashfree_settlement' THEN 'cashfree'
+                    WHEN 'hdfc_nodal' THEN 'hdfc'
+                    WHEN 'hdfc_bank_statement' THEN 'hdfc'
+                    WHEN 'hdfc_cms' THEN 'hdfc'
+                    ELSE LOWER(TRIM(sb.sourceProvider))
+                END
+            ) = (
+                CASE LOWER(TRIM(:sourceProvider))
+                    WHEN 'razorpay_settlement' THEN 'razorpay'
+                    WHEN 'stripe_us' THEN 'stripe'
+                    WHEN 'cashfree_settlement' THEN 'cashfree'
+                    WHEN 'hdfc_nodal' THEN 'hdfc'
+                    WHEN 'hdfc_bank_statement' THEN 'hdfc'
+                    WHEN 'hdfc_cms' THEN 'hdfc'
+                    ELSE LOWER(TRIM(:sourceProvider))
+                END
+            )
               AND LOWER(TRIM(s.externalReference)) = LOWER(TRIM(:externalReference))
               AND s.matchStatus IN (
                   com.ledgerguard.reconciliation.MatchStatus.MATCHED_EXACT,

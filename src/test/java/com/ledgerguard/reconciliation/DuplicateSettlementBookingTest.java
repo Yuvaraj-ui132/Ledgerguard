@@ -283,4 +283,60 @@ class DuplicateSettlementBookingTest {
                 any()
         );
     }
+
+    @Test
+    void detectsDuplicateAcrossProviderAliasesWhileKeepingUnrelatedProvidersIndependent() {
+        when(breakRepository.findProviderReferenceKeysByBreakStatusIn(anyList()))
+                .thenReturn(Set.of("razorpay_settlement|rzp-alias-01", "hdfc_nodal|hdfc-alias-01"));
+
+        // Alias pair 1: stored razorpay_settlement -> incoming RAZORPAY flags DUPLICATE_SETTLEMENT
+        ReconciliationBatchSummary rzpAlias = engine.processJsonBatch(
+                "BATCH-ALIAS-RZP",
+                "RAZORPAY",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "RZP-ALIAS-01", 15_000L, 0L, "INR", Instant.now(), "ALIAS CHECK")),
+                "ops.alice"
+        );
+        assertThat(rzpAlias.breaks()).hasSize(1);
+        assertThat(rzpAlias.breaks().get(0).breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        // Alias pair 2: stored hdfc_nodal -> incoming HDFC_CMS flags DUPLICATE_SETTLEMENT
+        ReconciliationBatchSummary hdfcAlias = engine.processJsonBatch(
+                "BATCH-ALIAS-HDFC",
+                "HDFC_CMS",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "HDFC-ALIAS-01", 15_000L, 0L, "INR", Instant.now(), "HDFC ALIAS CHECK")),
+                "ops.alice"
+        );
+        assertThat(hdfcAlias.breaks()).hasSize(1);
+        assertThat(hdfcAlias.breaks().get(0).breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        // Unrelated provider (STRIPE) with same reference stays MISSING_INTERNAL_ENTRY (not DUPLICATE_SETTLEMENT)
+        ReconciliationBatchSummary unrelatedProvider = engine.processJsonBatch(
+                "BATCH-UNREL-STRIPE",
+                "STRIPE",
+                null,
+                List.of(new SettlementBatchItemInput(
+                        "RZP-ALIAS-01", 15_000L, 0L, "INR", Instant.now(), "STRIPE SEPARATE")),
+                "ops.alice"
+        );
+        assertThat(unrelatedProvider.breaks()).hasSize(1);
+        assertThat(unrelatedProvider.breaks().get(0).breakReason()).isEqualTo(BreakReason.MISSING_INTERNAL_ENTRY);
+
+        // hasSettledOrPendingDuplicate canonicalizes alias to canonical provider key before repository checks
+        UUID currentBreakId = UUID.randomUUID();
+        when(itemRepository.existsMatchedSettlementForProviderReference("RAZORPAY", "ref-canon-1"))
+                .thenReturn(false);
+        when(breakRepository.existsSiblingBreakForProviderReferenceInStatus(
+                eq("RAZORPAY"),
+                eq("ref-canon-1"),
+                eq(List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)),
+                eq(currentBreakId)))
+                .thenReturn(true);
+
+        assertThat(engine.hasSettledOrPendingDuplicate(currentBreakId, "RAZORPAY_SETTLEMENT", "ref-canon-1"))
+                .isTrue();
+    }
 }
