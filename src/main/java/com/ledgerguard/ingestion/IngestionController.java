@@ -164,16 +164,12 @@ class IngestionController {
                 continue;
             }
             AccountType type = account.accountType();
-            if (posting.direction() == PostingDirection.DEBIT) {
-                if (type != AccountType.ASSET && type != AccountType.LIABILITY) {
-                    throw new BusinessRuleViolationException(
-                            "PAYMENT debit posting cannot target " + type + " account " + account.code()
-                                    + "; allowed debit account types are ASSET and LIABILITY");
-                }
-            } else if (type != AccountType.ASSET && type != AccountType.LIABILITY && type != AccountType.REVENUE) {
+            boolean allowed = posting.direction() == PostingDirection.DEBIT
+                    ? type == AccountType.ASSET
+                    : type == AccountType.LIABILITY || type == AccountType.REVENUE;
+            if (!allowed) {
                 throw new BusinessRuleViolationException(
-                        "PAYMENT credit posting cannot target " + type + " account " + account.code()
-                                + "; allowed credit account types are ASSET, LIABILITY, and REVENUE");
+                        "PAYMENT " + posting.direction() + " posting cannot target " + type + " account " + account.code());
             }
         }
     }

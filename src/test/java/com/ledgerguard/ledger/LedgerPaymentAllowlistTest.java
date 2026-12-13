@@ -54,7 +54,12 @@ class LedgerPaymentAllowlistTest {
     void rejectsDisallowedPaymentDebitAccountTypes() {
         AccountEntity liability = account("LIAB-1", AccountType.LIABILITY);
 
-        for (AccountType badDebit : List.of(AccountType.EQUITY, AccountType.REVENUE, AccountType.EXPENSE, AccountType.CLEARING)) {
+        for (AccountType badDebit : List.of(
+                AccountType.LIABILITY,
+                AccountType.EQUITY,
+                AccountType.REVENUE,
+                AccountType.EXPENSE,
+                AccountType.CLEARING)) {
             AccountEntity badAccount = account("BAD-DR-" + badDebit, badDebit);
             when(accountRepository.findAllByIdInOrderByIdAsc(anyList())).thenReturn(List.of(badAccount, liability));
 
@@ -68,7 +73,7 @@ class LedgerPaymentAllowlistTest {
                             new PostingCommand(liability.getId(), PostingDirection.CREDIT, 1_000L)
                     )
             ))).isInstanceOf(BusinessRuleViolationException.class)
-                    .hasMessageContaining("allowed debit account types are ASSET and LIABILITY");
+                    .hasMessageContaining("PAYMENT DEBIT posting cannot target " + badDebit);
         }
     }
 
@@ -76,7 +81,11 @@ class LedgerPaymentAllowlistTest {
     void rejectsDisallowedPaymentCreditAccountTypes() {
         AccountEntity asset = account("AST-1", AccountType.ASSET);
 
-        for (AccountType badCredit : List.of(AccountType.EQUITY, AccountType.EXPENSE, AccountType.CLEARING)) {
+        for (AccountType badCredit : List.of(
+                AccountType.ASSET,
+                AccountType.EQUITY,
+                AccountType.EXPENSE,
+                AccountType.CLEARING)) {
             AccountEntity badAccount = account("BAD-CR-" + badCredit, badCredit);
             when(accountRepository.findAllByIdInOrderByIdAsc(anyList())).thenReturn(List.of(asset, badAccount));
 
@@ -90,17 +99,35 @@ class LedgerPaymentAllowlistTest {
                             new PostingCommand(badAccount.getId(), PostingDirection.CREDIT, 1_000L)
                     )
             ))).isInstanceOf(BusinessRuleViolationException.class)
-                    .hasMessageContaining("allowed credit account types are ASSET, LIABILITY, and REVENUE");
+                    .hasMessageContaining("PAYMENT CREDIT posting cannot target " + badCredit);
         }
     }
 
     @Test
-    void permitsAssetOrLiabilityDebitAndAssetLiabilityOrRevenueCreditForPayments() {
+    void permitsAssetDebitAndLiabilityOrRevenueCreditForPayments() {
         AccountEntity clearingAsset = account("AST-CLG", AccountType.ASSET);
+        AccountEntity merchantPayable = account("LIAB-MERCH", AccountType.LIABILITY);
         AccountEntity feeRevenue = account("REV-FEE", AccountType.REVENUE);
-        when(accountRepository.findAllByIdInOrderByIdAsc(anyList())).thenReturn(List.of(clearingAsset, feeRevenue));
+        when(accountRepository.findAllByIdInOrderByIdAsc(anyList()))
+                .thenReturn(List.of(clearingAsset, merchantPayable))
+                .thenReturn(List.of(clearingAsset, feeRevenue));
 
-        PostedJournalResult result = ledgerService.postJournalEntry(new PostJournalCommand(
+        PostedJournalResult payableResult = ledgerService.postJournalEntry(new PostJournalCommand(
+                "PAY-OK-LIAB",
+                "Payment payable capture",
+                EntryType.PAYMENT,
+                "svc.ingestion",
+                List.of(
+                        new PostingCommand(clearingAsset.getId(), PostingDirection.DEBIT, 4_000L),
+                        new PostingCommand(merchantPayable.getId(), PostingDirection.CREDIT, 4_000L)
+                )
+        ));
+
+        assertThat(payableResult.entryType()).isEqualTo(EntryType.PAYMENT);
+        assertThat(clearingAsset.getBalancePaise()).isEqualTo(4_000L);
+        assertThat(merchantPayable.getBalancePaise()).isEqualTo(4_000L);
+
+        PostedJournalResult revenueResult = ledgerService.postJournalEntry(new PostJournalCommand(
                 "PAY-OK-REV",
                 "Payment fee revenue",
                 EntryType.PAYMENT,
@@ -111,8 +138,8 @@ class LedgerPaymentAllowlistTest {
                 )
         ));
 
-        assertThat(result.entryType()).isEqualTo(EntryType.PAYMENT);
-        assertThat(clearingAsset.getBalancePaise()).isEqualTo(5_000L);
+        assertThat(revenueResult.entryType()).isEqualTo(EntryType.PAYMENT);
+        assertThat(clearingAsset.getBalancePaise()).isEqualTo(9_000L);
         assertThat(feeRevenue.getBalancePaise()).isEqualTo(5_000L);
     }
 

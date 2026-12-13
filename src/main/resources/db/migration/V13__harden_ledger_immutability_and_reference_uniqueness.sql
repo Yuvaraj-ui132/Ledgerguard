@@ -1,6 +1,24 @@
 -- LedgerGuard V13: Enforce Append-Only Ledger Postings, Immutable Journal History, and Case-Insensitive Reference Uniqueness
 
--- 1. Enforce case-insensitive uniqueness on journal_entries.reference_id
+-- 1. Deterministically disambiguate any legacy case-colliding reference_id values before enforcing case-insensitive uniqueness
+DO $$
+BEGIN
+    WITH ranked AS (
+        SELECT id,
+               reference_id,
+               ROW_NUMBER() OVER (
+                   PARTITION BY LOWER(reference_id)
+                   ORDER BY created_at ASC, id ASC
+               ) AS rn
+        FROM journal_entries
+    )
+    UPDATE journal_entries je
+    SET reference_id = LEFT(je.reference_id, 119) || '-' || LEFT(je.id::text, 8)
+    FROM ranked r
+    WHERE je.id = r.id
+      AND r.rn > 1;
+END $$;
+
 CREATE UNIQUE INDEX uq_journal_entries_reference_id_lower
     ON journal_entries (LOWER(reference_id));
 

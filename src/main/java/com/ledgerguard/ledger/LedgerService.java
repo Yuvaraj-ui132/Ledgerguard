@@ -519,18 +519,12 @@ class LedgerService implements LedgerFacade {
 
     private void validatePaymentAccountType(PostingDirection direction, AccountEntity account) {
         AccountType type = account.getAccountType();
-        if (direction == PostingDirection.DEBIT) {
-            if (type != AccountType.ASSET && type != AccountType.LIABILITY) {
-                throw new BusinessRuleViolationException(
-                        "PAYMENT debit posting cannot target " + type + " account " + account.getCode()
-                                + "; allowed debit account types are ASSET and LIABILITY");
-            }
-        } else {
-            if (type != AccountType.ASSET && type != AccountType.LIABILITY && type != AccountType.REVENUE) {
-                throw new BusinessRuleViolationException(
-                        "PAYMENT credit posting cannot target " + type + " account " + account.getCode()
-                                + "; allowed credit account types are ASSET, LIABILITY, and REVENUE");
-            }
+        boolean allowed = direction == PostingDirection.DEBIT
+                ? type == AccountType.ASSET
+                : type == AccountType.LIABILITY || type == AccountType.REVENUE;
+        if (!allowed) {
+            throw new BusinessRuleViolationException(
+                    "PAYMENT " + direction + " posting cannot target " + type + " account " + account.getCode());
         }
     }
 

@@ -105,7 +105,7 @@ class ConcurrentDeadlockStressIT {
                     ledgerFacade.postJournalEntry(new PostJournalCommand(
                             "STRESS-TX-" + index + "-" + UUID.randomUUID(),
                             aToB ? "A -> B transfer" : "B -> A transfer",
-                            EntryType.PAYMENT,
+                            EntryType.ADJUSTMENT,
                             "stress-worker-" + index,
                             List.of(
                                     new PostingCommand(target, PostingDirection.DEBIT, TRANSFER_AMOUNT_PAISE),

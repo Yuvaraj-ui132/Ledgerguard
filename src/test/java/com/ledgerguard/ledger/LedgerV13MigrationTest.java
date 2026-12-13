@@ -21,9 +21,15 @@ class LedgerV13MigrationTest {
         String v14Sql = Files.readString(Path.of(
                 "src/main/resources/db/migration/V14__add_equity_account_type_and_payment_allowlist.sql"));
 
+        int v13DedupeIdx = v13Sql.indexOf("PARTITION BY LOWER(reference_id)");
+        int v13UniqueIdx = v13Sql.indexOf("CREATE UNIQUE INDEX uq_journal_entries_reference_id_lower");
+        assertThat(v13DedupeIdx).isGreaterThan(0);
+        assertThat(v13UniqueIdx).isGreaterThan(v13DedupeIdx);
+
         assertThat(v13Sql)
                 .doesNotContain("accounts_account_type_check")
-                .doesNotContain("ROW_NUMBER() OVER")
+                .contains("ROW_NUMBER() OVER")
+                .contains("LEFT(je.id::text, 8)")
                 .contains("CREATE UNIQUE INDEX uq_journal_entries_reference_id_lower")
                 .contains("ON journal_entries (LOWER(reference_id))")
                 .contains("BEFORE UPDATE OR DELETE ON journal_postings")

@@ -247,6 +247,25 @@ class IngestionRbacAndDevLockCommit66Test {
 
         String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
 
+        // INGESTION debiting LIABILITY on /api/v1/journals -> 422
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "ing-liab-debit-422")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-LIAB-DEBIT-1",
+                                  "description": "Disallowed LIABILITY debit",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(liabilityAccountId, liabilityAccountId)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
         // INGESTION touching EQUITY on /api/v1/journals -> 422
         mockMvc.perform(post("/api/v1/journals")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
@@ -330,8 +349,8 @@ class IngestionRbacAndDevLockCommit66Test {
 
         String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
 
-        // Forbidden debits for ADMIN on PAYMENT: REVENUE, EXPENSE, EQUITY -> 422
-        for (UUID forbiddenDebitId : List.of(revenueId, expenseId, equityId)) {
+        // Forbidden debits for ADMIN on PAYMENT: LIABILITY, REVENUE, EXPENSE, EQUITY -> 422
+        for (UUID forbiddenDebitId : List.of(liabilityId, revenueId, expenseId, equityId)) {
             mockMvc.perform(post("/api/v1/journals")
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                             .header("Idempotency-Key", "adm-bad-dr-" + forbiddenDebitId)
@@ -346,13 +365,13 @@ class IngestionRbacAndDevLockCommit66Test {
                                         {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
                                       ]
                                     }
-                                    """.formatted(forbiddenDebitId, forbiddenDebitId, liabilityId)))
+                                    """.formatted(forbiddenDebitId, forbiddenDebitId, revenueId)))
                     .andExpect(status().isUnprocessableEntity())
                     .andExpect(jsonPath("$.status").value(422));
         }
 
-        // Forbidden credits for ADMIN on PAYMENT: EQUITY, EXPENSE -> 422
-        for (UUID forbiddenCreditId : List.of(equityId, expenseId)) {
+        // Forbidden credits for ADMIN on PAYMENT: ASSET, EQUITY, EXPENSE -> 422
+        for (UUID forbiddenCreditId : List.of(assetId, equityId, expenseId)) {
             mockMvc.perform(post("/api/v1/journals")
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                             .header("Idempotency-Key", "adm-bad-cr-" + forbiddenCreditId)

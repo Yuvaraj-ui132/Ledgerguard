@@ -4,7 +4,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.ledgerguard.ledger.AccountType;
 import com.ledgerguard.ledger.AccountView;
+import com.ledgerguard.ledger.EntryType;
+import com.ledgerguard.ledger.InsufficientFundsException;
 import com.ledgerguard.ledger.LedgerFacade;
+import com.ledgerguard.ledger.PostJournalCommand;
+import com.ledgerguard.ledger.PostingCommand;
+import com.ledgerguard.ledger.PostingDirection;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -24,6 +30,7 @@ import org.testcontainers.utility.DockerImageName;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -190,10 +197,11 @@ class IdempotencyAndOutboxIT {
                 "INR"
         );
 
-        String overdraftPayload = """
+        // PAYMENT cannot debit a LIABILITY account (422 BusinessRuleViolationException)
+        String invalidPaymentDebitPayload = """
                 {
                   "referenceId": "OV-%s",
-                  "description": "Attempt overdraft on zero-balance asset",
+                  "description": "Attempt disallowed LIABILITY debit in PAYMENT",
                   "entryType": "PAYMENT",
                   "postings": [
                     { "accountId": "%s", "direction": "DEBIT", "amountPaise": 10000 },
@@ -207,9 +215,21 @@ class IdempotencyAndOutboxIT {
                         .header("Authorization", ingestionBearer)
                         .header("Idempotency-Key", "ov-" + UUID.randomUUID())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(overdraftPayload))
+                        .content(invalidPaymentDebitPayload))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422));
+
+        // Direct adjustment crediting zero-balance ASSET (allowOverdraft=false) enforces overdraft guard
+        assertThatThrownBy(() -> ledgerFacade.postJournalEntry(new PostJournalCommand(
+                "OV-ADJ-" + UUID.randomUUID(),
+                "Attempt overdraft on zero-balance asset",
+                EntryType.ADJUSTMENT,
+                "admin.dave",
+                List.of(
+                        new PostingCommand(clearingAccount.id(), PostingDirection.DEBIT, 10_000L),
+                        new PostingCommand(assetAccount.id(), PostingDirection.CREDIT, 10_000L)
+                )
+        ))).isInstanceOf(InsufficientFundsException.class);
 
         // Now capture a valid payment using /api/v1/payments
         AccountView merchantAccount = ledgerFacade.createAccount(

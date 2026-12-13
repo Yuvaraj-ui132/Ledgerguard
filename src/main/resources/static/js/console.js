@@ -1106,6 +1106,25 @@ function formatJournalTimestamp(isoString) {
   });
 }
 
+function hasJournalReversalPrivilege() {
+  const roles = Array.isArray(AuthState.roles) ? AuthState.roles : [];
+  return roles.includes('OPS_CHECKER') || roles.includes('SENIOR_CHECKER') || roles.includes('ADMIN');
+}
+
+function renderJournalsRowAction(journal, entryType, isReversed) {
+  const canReverseRole = hasJournalReversalPrivilege();
+  if (!canReverseRole) {
+    return '<span class="text-[11px] text-slate-500" title="Journal reversal requires OPS_CHECKER, SENIOR_CHECKER, or ADMIN role">Checker / Admin only</span>';
+  }
+  const disableReverse = isReversed || entryType === 'REVERSAL';
+  const disabledTitle = entryType === 'REVERSAL'
+    ? 'Reversal contra-entries cannot be reversed'
+    : (isReversed ? 'Journal entry has already been reversed' : 'Post immutable contra-entry reversal');
+  return `<button type="button" data-action="open-reversal-modal" data-journal-id="${escapeHtml(journal.id)}" data-reference-id="${escapeHtml(journal.referenceId)}" ${disableReverse ? 'disabled' : ''} title="${escapeHtml(disabledTitle)}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-950/40 text-[11px] font-medium text-rose-200 transition">
+              Reverse
+            </button>`;
+}
+
 function extractReversedReferences(journals) {
   const refs = new Set();
   journals.forEach((j) => {
@@ -1194,10 +1213,7 @@ async function loadJournals() {
         statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border-emerald-500/40">ACTIVE</span>';
       }
 
-      const disableReverse = isReversed || entryType === 'REVERSAL';
-      const disabledTitle = entryType === 'REVERSAL'
-        ? 'Reversal contra-entries cannot be reversed'
-        : (isReversed ? 'Journal entry has already been reversed' : 'Post immutable contra-entry reversal');
+      const actionHtml = renderJournalsRowAction(journal, entryType, isReversed);
 
       return `
         <tr class="hover:bg-slate-900/70 transition-colors">
@@ -1215,11 +1231,7 @@ async function loadJournals() {
             <div class="flex flex-wrap items-center gap-1">${legsHtml || '<span class="text-slate-500">—</span>'}</div>
           </td>
           <td class="px-3 py-2.5 whitespace-nowrap">${statusHtml}</td>
-          <td class="px-3 py-2.5 text-right whitespace-nowrap">
-            <button type="button" data-action="open-reversal-modal" data-journal-id="${escapeHtml(journal.id)}" data-reference-id="${escapeHtml(journal.referenceId)}" ${disableReverse ? 'disabled' : ''} title="${escapeHtml(disabledTitle)}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-950/40 text-[11px] font-medium text-rose-200 transition">
-              Reverse
-            </button>
-          </td>
+          <td class="px-3 py-2.5 text-right whitespace-nowrap">${actionHtml}</td>
         </tr>
       `;
     }).join('');
@@ -1242,6 +1254,14 @@ async function loadJournals() {
  * Opens `#reversal-modal` populated with the target journal ID and reference.
  */
 function openReversalModal(journalId, referenceId) {
+  if (!hasJournalReversalPrivilege()) {
+    showToast(
+      'warn',
+      'Checker or Admin Role Required',
+      'Journal reversal requires OPS_CHECKER (lead.bob), SENIOR_CHECKER, or ADMIN (admin.dave). Switch persona above and retry.',
+    );
+    return;
+  }
   const modal = document.getElementById('reversal-modal');
   const idEl = document.getElementById('reversal-modal-journal-id');
   const refEl = document.getElementById('reversal-modal-reference-id');
@@ -1290,7 +1310,7 @@ async function submitJournalReversal() {
   }
 
   if (!AuthState.token) {
-    showToast('warn', 'Authentication Required', 'Switch persona to Admin (admin.dave) before reversing journals.');
+    showToast('warn', 'Authentication Required', 'Switch persona to Ops Checker (lead.bob) or Admin (admin.dave) before reversing journals.');
     return null;
   }
 
@@ -1326,8 +1346,8 @@ async function submitJournalReversal() {
     if (status === 403) {
       showToast(
         'error',
-        '403 Forbidden — Admin Role Required',
-        'Journal reversal requires ADMIN (admin.dave) or INGESTION role. Switch persona to Admin above and retry.',
+        '403 Forbidden — Checker or Admin Role Required',
+        'Journal reversal requires OPS_CHECKER (lead.bob), SENIOR_CHECKER, or ADMIN (admin.dave). Switch persona above and retry.',
       );
     } else if (status === 409) {
       if (String((error && error.detail) || '').toLowerCase().includes('already reversed')) {

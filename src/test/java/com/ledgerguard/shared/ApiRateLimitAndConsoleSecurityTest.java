@@ -140,6 +140,15 @@ class ApiRateLimitAndConsoleSecurityTest {
         assertThat(consoleCss)
                 .contains(".hidden { display: none; }")
                 .contains(".bg-slate-950");
+
+        String consoleJs = Files.readString(Path.of("src/main/resources/static/js/console.js"));
+        assertThat(indexHtml)
+                .contains("data-roles=\"INGESTION\"")
+                .contains("Post incoming payments &amp; read ledger");
+        assertThat(consoleJs)
+                .doesNotContain("or INGESTION role")
+                .contains("hasJournalReversalPrivilege()")
+                .contains("roles.includes('OPS_CHECKER') || roles.includes('SENIOR_CHECKER') || roles.includes('ADMIN')");
     }
 
     @Test
