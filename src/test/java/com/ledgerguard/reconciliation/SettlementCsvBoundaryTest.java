@@ -295,6 +295,24 @@ class SettlementCsvBoundaryTest {
                 .hasMessage("CSV row 2 disallowed spreadsheet formula prefix in raw_narration");
     }
 
+    @Test
+    void rejectsCsvNarrationExceeding2000CharsAndAllowsExactly2000Chars() {
+        String maxNarrationCsv = String.join("\n",
+                VALID_HEADER,
+                "RZP_NAR_OK,10000,0,INR,2026-12-01T10:15:30Z," + "N".repeat(2_000)
+        );
+        assertThat(parser.parse(maxNarrationCsv.getBytes(StandardCharsets.UTF_8))).hasSize(1);
+
+        String overNarrationCsv = String.join("\n",
+                VALID_HEADER,
+                "RZP_NAR_BAD,10000,0,INR,2026-12-01T10:15:30Z," + "N".repeat(2_001)
+        );
+        assertThatThrownBy(() -> parser.parse(overNarrationCsv.getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("CSV row 2")
+                .hasMessageContaining("2000");
+    }
+
     private MockMultipartFile csvPart(String content) {
         return new MockMultipartFile(
                 "file",

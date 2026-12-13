@@ -23,7 +23,7 @@ record CreateSettlementBatchRequest(
             @PositiveOrZero long reportedFeePaise,
             @Size(min = 3, max = 3) String currency,
             @NotNull Instant settledAt,
-            @NotBlank String rawNarration
+            @NotBlank @Size(max = 2000) String rawNarration
     ) {
         SettlementBatchItemInput toInput() {
             return new SettlementBatchItemInput(

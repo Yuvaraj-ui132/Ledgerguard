@@ -59,12 +59,17 @@ class IngestionController {
             throw new AccessDeniedException(
                     "Only OPS_MAKER, OPS_CHECKER, or ADMIN may create ledger accounts");
         }
+        boolean allowOverdraft = Boolean.TRUE.equals(request.allowOverdraft());
+        if (allowOverdraft && !hasAnyRole("ROLE_ADMIN")) {
+            throw new AccessDeniedException(
+                    "Only ADMIN may create ledger accounts with allowOverdraft=true");
+        }
         return ledgerFacade.createAccount(
                 request.code(),
                 request.name(),
                 request.accountType(),
                 request.currency(),
-                Boolean.TRUE.equals(request.allowOverdraft())
+                allowOverdraft
         );
     }
 

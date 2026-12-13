@@ -49,6 +49,7 @@ import java.util.stream.Collectors;
 class ReconciliationEngineService implements ReconciliationFacade {
 
     static final int MAX_JSON_BATCH_ITEMS = 1_000;
+    static final int MAX_NARRATION_LENGTH = 2_000;
 
     private static final BigDecimal CONFIDENCE_EXACT = new BigDecimal("1.0000");
     private static final BigDecimal CONFIDENCE_FEE_ADJUSTED = new BigDecimal("0.9500");
@@ -553,6 +554,10 @@ class ReconciliationEngineService implements ReconciliationFacade {
         String normalizedBatchRef = batchReference.trim();
         String normalizedProvider = normalizeAndValidateProvider(sourceProvider);
 
+        for (int i = 0; i < rawInputs.size(); i++) {
+            validateItemInput(rawInputs.get(i), i + 1);
+        }
+
         if (batchRepository.existsByFileSha256(fileSha256)) {
             throw new ConflictException("Duplicate settlement file detected (sha256=" + fileSha256 + ")");
         }
@@ -1022,6 +1027,10 @@ class ReconciliationEngineService implements ReconciliationFacade {
         }
         if (input.rawNarration() == null || input.rawNarration().isBlank()) {
             throw new IllegalArgumentException("rawNarration must not be blank at row " + rowNum);
+        }
+        if (input.rawNarration().length() > MAX_NARRATION_LENGTH) {
+            throw new IllegalArgumentException(
+                    "rawNarration must not exceed " + MAX_NARRATION_LENGTH + " characters at row " + rowNum);
         }
     }
 

@@ -541,6 +541,54 @@ class IngestionRbacAndDevLockCommit66Test {
     }
 
     @Test
+    void onlyAdminMayCreateAccountWithAllowOverdraftTrue() throws Exception {
+        String makerToken = jwtTokenService.issueToken("ops.alice", List.of("OPS_MAKER"), 3600L);
+        String checkerToken = jwtTokenService.issueToken("lead.bob", List.of("OPS_CHECKER"), 3600L);
+        String seniorCheckerToken = jwtTokenService.issueToken("lead.carol", List.of("SENIOR_CHECKER"), 3600L);
+        String auditorToken = jwtTokenService.issueToken("audit.erin", List.of("AUDITOR"), 3600L);
+        String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
+
+        for (String nonAdminToken : List.of(makerToken, checkerToken, seniorCheckerToken, auditorToken)) {
+            mockMvc.perform(post("/api/v1/accounts")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + nonAdminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "code": "NONADMIN-OD-1",
+                                      "name": "Unauthorized Overdraft",
+                                      "accountType": "ASSET",
+                                      "currency": "INR",
+                                      "allowOverdraft": true
+                                    }
+                                    """))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.status").value(403));
+        }
+        verifyNoInteractions(ledgerFacade);
+
+        when(ledgerFacade.createAccount("ADMIN-OD-1", "Admin Overdraft", AccountType.ASSET, "INR", true))
+                .thenReturn(new AccountView(
+                        UUID.randomUUID(), "ADMIN-OD-1", "Admin Overdraft", AccountType.ASSET, "INR", 0L, true, Instant.now()
+                ));
+
+        mockMvc.perform(post("/api/v1/accounts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "ADMIN-OD-1",
+                                  "name": "Admin Overdraft",
+                                  "accountType": "ASSET",
+                                  "currency": "INR",
+                                  "allowOverdraft": true
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.code").value("ADMIN-OD-1"))
+                .andExpect(jsonPath("$.allowOverdraft").value(true));
+    }
+
+    @Test
     void devDemoControllerAndSeederDisabledUnderCloudProdAndUnsetProfiles() {
         WebApplicationContextRunner runner = new WebApplicationContextRunner()
                 .withUserConfiguration(DemoBeanRegistrationConfig.class);
@@ -609,6 +657,78 @@ class IngestionRbacAndDevLockCommit66Test {
                     .andExpect(jsonPath("$.detail").value(
                             "External ingestion referenceId cannot use reserved governance prefix 'ADJ-' or 'REV-'"));
         }
+
+        verifyNoInteractions(ledgerFacade);
+    }
+
+    @Test
+    void rejectsJournalPostingsOver100AndDescriptionsOver2000AcrossIngestionEndpoints() throws Exception {
+        String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+        UUID assetId = UUID.randomUUID();
+        UUID liabilityId = UUID.randomUUID();
+        String longDescription = "x".repeat(2_001);
+
+        mockMvc.perform(post("/api/v1/payments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "limit-pay-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-DESC-LIMIT",
+                                  "sourceAccountId": "%s",
+                                  "clearingAccountId": "%s",
+                                  "amountPaise": 5000,
+                                  "description": "%s"
+                                }
+                                """.formatted(liabilityId, assetId, longDescription)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "limit-jrn-desc-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "JRN-DESC-LIMIT",
+                                  "description": "%s",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(longDescription, assetId, liabilityId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        StringBuilder postingsJson = new StringBuilder("[");
+        for (int i = 0; i < 101; i++) {
+            if (i > 0) {
+                postingsJson.append(',');
+            }
+            String direction = i < 100 ? "DEBIT" : "CREDIT";
+            long amount = i < 100 ? 10L : 1_000L;
+            postingsJson.append("""
+                    {"accountId":"%s","direction":"%s","amountPaise":%d}
+                    """.formatted(UUID.randomUUID(), direction, amount));
+        }
+        postingsJson.append(']');
+
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "limit-jrn-post-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "JRN-POST-LIMIT",
+                                  "description": "Over postings limit",
+                                  "entryType": "PAYMENT",
+                                  "postings": %s
+                                }
+                                """.formatted(postingsJson)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
 
         verifyNoInteractions(ledgerFacade);
     }
