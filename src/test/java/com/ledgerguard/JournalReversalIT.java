@@ -184,14 +184,22 @@ class JournalReversalIT {
         assertThat(ledgerFacade.getAccount(gatewayAsset.id()).balancePaise()).isZero();
         assertThat(ledgerFacade.getAccount(merchantLiability.id()).balancePaise()).isZero();
 
-        String storedReqStatus = jdbcTemplate.queryForObject(
-                "SELECT status FROM journal_reversal_requests WHERE id = ?",
-                String.class,
+        var storedReq = jdbcTemplate.queryForMap(
+                "SELECT requested_by, approved_by, status FROM journal_reversal_requests WHERE id = ?",
                 reversalRequest.id()
         );
-        assertThat(storedReqStatus).isEqualTo("APPROVED");
+        assertThat(storedReq.get("status")).isEqualTo("APPROVED");
+        assertThat(storedReq.get("requested_by")).isEqualTo("ops.alice");
+        assertThat(storedReq.get("approved_by")).isEqualTo("lead.bob");
 
-        // Outbox & Audit Chain verification (includes both requestedBy and approvedBy)
+        var storedReversalCols = jdbcTemplate.queryForMap(
+                "SELECT reversed_by, reversal_approved_by FROM journal_entries WHERE id = ?",
+                reversal.journalEntryId()
+        );
+        assertThat(storedReversalCols.get("reversed_by")).isEqualTo("ops.alice");
+        assertThat(storedReversalCols.get("reversal_approved_by")).isEqualTo("lead.bob");
+
+        // Outbox & Audit Chain verification (records both requester & approver events cleanly)
         Integer outboxCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = 'JournalEntryReversed'",
                 Integer.class,
@@ -199,12 +207,19 @@ class JournalReversalIT {
         );
         assertThat(outboxCount).isEqualTo(1);
 
-        String auditPayloadJson = jdbcTemplate.queryForObject(
-                "SELECT payload_json::text FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'JOURNAL_ENTRY_REVERSED'",
-                String.class,
+        Integer requestedAuditCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'JOURNAL_REVERSAL_REQUESTED' AND actor_id = 'ops.alice'",
+                Integer.class,
+                reversalRequest.id()
+        );
+        assertThat(requestedAuditCount).isEqualTo(1);
+
+        Integer reversedAuditCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'JOURNAL_ENTRY_REVERSED' AND actor_id = 'lead.bob'",
+                Integer.class,
                 reversal.journalEntryId()
         );
-        assertThat(auditPayloadJson).contains("ops.alice").contains("lead.bob");
+        assertThat(reversedAuditCount).isEqualTo(1);
 
         mockMvc.perform(get("/api/v1/audit/verify-integrity")
                         .header("Authorization", auditorBearer))
