@@ -73,12 +73,13 @@ interface SettlementItemRepository extends JpaRepository<SettlementItemEntity, U
                 com.ledgerguard.reconciliation.MatchStatus.MATCHED_FEE_ADJUSTED,
                 com.ledgerguard.reconciliation.MatchStatus.MATCHED_FUZZY_WINDOW
             )
-              AND (
-                s.matchedJournalEntryId = :journalId
-                OR (:referenceId IS NOT NULL AND LOWER(TRIM(s.externalReference)) = LOWER(TRIM(:referenceId)))
-              )
+              AND s.matchedJournalEntryId = :journalId
             """)
-    List<SettlementItemEntity> findMatchedItemsForReversedJournal(
-            @Param("journalId") UUID journalId,
-            @Param("referenceId") String referenceId);
+    List<SettlementItemEntity> findMatchedItemsForReversedJournal(@Param("journalId") UUID journalId);
+
+    default List<SettlementItemEntity> findMatchedItemsForReversedJournal(
+            UUID journalId,
+            String referenceId) {
+        return findMatchedItemsForReversedJournal(journalId);
+    }
 }

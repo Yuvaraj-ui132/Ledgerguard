@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -330,8 +331,13 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 ? reversalReason.trim()
                 : "Original payment journal reversed";
         int reopenedCount = 0;
+        Map<UUID, int[]> batchCounterDeltas = new TreeMap<>();
 
         for (SettlementItemEntity item : matchedItems) {
+            if (!reversedJournalId.equals(item.getMatchedJournalEntryId())) {
+                continue;
+            }
+            MatchStatus previousStatus = item.getMatchStatus();
             item.setMatchStatus(MatchStatus.BREAK);
             item.setMatchedJournalEntryId(null);
             item.setMatchConfidence(BigDecimal.ZERO.setScale(4));
@@ -339,6 +345,15 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     + (normalizedRef != null ? normalizedRef : reversedJournalId)
                     + " was reversed (" + safeReason + ")");
             itemRepository.save(item);
+
+            int[] deltas = batchCounterDeltas.computeIfAbsent(item.getBatchId(), ignored -> new int[4]);
+            if (previousStatus == MatchStatus.MATCHED_EXACT) {
+                deltas[0]++;
+            } else if (previousStatus == MatchStatus.MATCHED_FEE_ADJUSTED) {
+                deltas[1]++;
+            } else if (previousStatus == MatchStatus.MATCHED_FUZZY_WINDOW) {
+                deltas[2]++;
+            }
 
             Optional<ReconciliationBreakEntity> existingBreakOpt = breakRepository.findBySettlementItemId(item.getId());
             ReconciliationBreakEntity savedBreak;
@@ -353,6 +368,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 existingBreak.setStatus(BreakStatus.OPEN);
                 existingBreak.setResolvedAt(null);
                 savedBreak = breakRepository.save(existingBreak);
+                deltas[3]++;
             } else {
                 savedBreak = breakRepository.save(new ReconciliationBreakEntity(
                         item.getBatchId(),
@@ -362,10 +378,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                         item.getSettledAmountPaise(),
                         now
                 ));
-                batchRepository.findById(item.getBatchId()).ifPresent(batch -> {
-                    batch.setBreakCount(batch.getBreakCount() + 1);
-                    batchRepository.save(batch);
-                });
+                deltas[3]++;
             }
 
             Map<String, Object> auditPayload = new LinkedHashMap<>();
@@ -382,6 +395,13 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     savedBreak.getId(),
                     auditPayload);
             reopenedCount++;
+        }
+
+        for (Map.Entry<UUID, int[]> entry : batchCounterDeltas.entrySet()) {
+            int[] d = entry.getValue();
+            if (d[0] > 0 || d[1] > 0 || d[2] > 0 || d[3] > 0) {
+                batchRepository.applyReopenCounters(entry.getKey(), d[0], d[1], d[2], d[3]);
+            }
         }
         return reopenedCount;
     }

@@ -426,4 +426,48 @@ class DuplicateSettlementBookingTest {
                 .isInstanceOf(BusinessRuleViolationException.class)
                 .hasMessageContaining("Unsupported settlement sourceProvider");
     }
+
+    @Test
+    void reopenIgnoresDifferentMatchedJournalSharingExternalReferenceAndUpdatesBatchCountersAtomically() {
+        UUID reversedJournalId = UUID.randomUUID();
+        UUID otherMatchedJournalId = UUID.randomUUID();
+        UUID batchId = UUID.randomUUID();
+        UUID targetItemId = UUID.randomUUID();
+        UUID unrelatedItemId = UUID.randomUUID();
+        UUID reopenedBreakId = UUID.randomUUID();
+
+        SettlementItemEntity targetItem = new SettlementItemEntity(
+                batchId, 1, "SHARED-REF-99", 50_000L, 1_000L, "INR", Instant.now(), "FEE ADJUSTED TARGET");
+        ReflectionTestUtils.setField(targetItem, "id", targetItemId);
+        targetItem.setMatchStatus(MatchStatus.MATCHED_FEE_ADJUSTED);
+        targetItem.setMatchedJournalEntryId(reversedJournalId);
+
+        SettlementItemEntity unrelatedItem = new SettlementItemEntity(
+                batchId, 2, "SHARED-REF-99", 50_000L, 0L, "INR", Instant.now(), "OTHER PROVIDER SAME REF");
+        ReflectionTestUtils.setField(unrelatedItem, "id", unrelatedItemId);
+        unrelatedItem.setMatchStatus(MatchStatus.MATCHED_EXACT);
+        unrelatedItem.setMatchedJournalEntryId(otherMatchedJournalId);
+
+        when(itemRepository.findMatchedItemsForReversedJournal(reversedJournalId, "SHARED-REF-99"))
+                .thenReturn(List.of(targetItem, unrelatedItem));
+        when(breakRepository.findBySettlementItemId(targetItemId)).thenReturn(Optional.empty());
+        when(breakRepository.save(any())).thenAnswer(inv -> {
+            ReconciliationBreakEntity saved = inv.getArgument(0);
+            ReflectionTestUtils.setField(saved, "id", reopenedBreakId);
+            return saved;
+        });
+
+        int reopened = engine.reopenSettlementForReversedJournal(
+                reversedJournalId,
+                "SHARED-REF-99",
+                "Chargeback reversal"
+        );
+
+        assertThat(reopened).isEqualTo(1);
+        assertThat(targetItem.getMatchStatus()).isEqualTo(MatchStatus.BREAK);
+        assertThat(unrelatedItem.getMatchStatus()).isEqualTo(MatchStatus.MATCHED_EXACT);
+        assertThat(unrelatedItem.getMatchedJournalEntryId()).isEqualTo(otherMatchedJournalId);
+
+        verify(batchRepository).applyReopenCounters(batchId, 0, 1, 0, 1);
+    }
 }
