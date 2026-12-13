@@ -30,6 +30,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -83,6 +84,11 @@ class ReconciliationListControllerTest {
                 .thenReturn(new PageImpl<>(List.of(breakView), PageRequest.of(1, 20), 1));
         when(facade.listBreaks(null, "INVALID_STATUS", 0, 50))
                 .thenThrow(new IllegalArgumentException("Invalid reconciliation break status: INVALID_STATUS"));
+        ReconciliationBreakView dismissedView = new ReconciliationBreakView(
+                breakId, batchId, UUID.randomUUID(), "RAZORPAY_SETTLEMENT", "RZP_DUP_01",
+                25_000L, 0L, "INR", Instant.now(), "DUP", null, BreakReason.DUPLICATE_SETTLEMENT,
+                25_000L, BreakStatus.DISMISSED, Instant.now(), Instant.now());
+        when(facade.dismissDuplicateBreak(breakId)).thenReturn(dismissedView);
 
         MockMvc mockMvc = MockMvcBuilders
                 .standaloneSetup(new ReconciliationController(facade, new AuditHelper()))
@@ -112,9 +118,15 @@ class ReconciliationListControllerTest {
                         .param("status", "INVALID_STATUS"))
                 .andExpect(status().isBadRequest());
 
+        mockMvc.perform(post("/api/v1/reconciliation/breaks/{breakId}/dismiss-duplicate", breakId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DISMISSED"))
+                .andExpect(jsonPath("$.breakReason").value("DUPLICATE_SETTLEMENT"));
+
         verify(facade).listBatches(0, 25);
         verify(facade).listBreaks(null, null, 0, 50);
         verify(facade).listBreaks(batchId, "OPEN", 1, 20);
+        verify(facade).dismissDuplicateBreak(breakId);
     }
 
     @Test

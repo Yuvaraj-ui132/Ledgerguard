@@ -60,6 +60,14 @@ class JournalEntryEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Setter
+    @Column(name = "reversed_by", length = 120)
+    private String reversedBy;
+
+    @Setter
+    @Column(name = "reversal_approved_by", length = 120)
+    private String reversalApprovedBy;
+
     JournalEntryEntity(
             String referenceId,
             String description,

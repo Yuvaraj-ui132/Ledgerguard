@@ -32,6 +32,7 @@ class LedgerCurrencyBoundaryTest {
     private AccountRepository accountRepository;
     private JournalEntryRepository journalEntryRepository;
     private JournalPostingRepository journalPostingRepository;
+    private JournalReversalRequestRepository reversalRequestRepository;
     private OutboxPublisher outboxPublisher;
     private AuditRecorder auditRecorder;
     private LedgerService ledgerService;
@@ -41,6 +42,7 @@ class LedgerCurrencyBoundaryTest {
         accountRepository = mock(AccountRepository.class);
         journalEntryRepository = mock(JournalEntryRepository.class);
         journalPostingRepository = mock(JournalPostingRepository.class);
+        reversalRequestRepository = mock(JournalReversalRequestRepository.class);
         outboxPublisher = mock(OutboxPublisher.class);
         auditRecorder = mock(AuditRecorder.class);
 
@@ -50,7 +52,8 @@ class LedgerCurrencyBoundaryTest {
                 journalPostingRepository,
                 outboxPublisher,
                 auditRecorder,
-                new AuditHelper()
+                new AuditHelper(),
+                reversalRequestRepository
         );
     }
 
@@ -175,12 +178,21 @@ class LedgerCurrencyBoundaryTest {
                 new JournalPostingEntity(originalId, usdPayable.getId(), PostingDirection.CREDIT, 25_000L, "USD", Instant.now())
         );
 
+        UUID requestId = UUID.randomUUID();
+        JournalReversalRequestEntity pendingReq = new JournalReversalRequestEntity(
+                originalId, "USD refund", ReversalRequestStatus.PENDING, "ops.alice", Instant.now());
+        ReflectionTestUtils.setField(pendingReq, "id", requestId);
+
         when(journalEntryRepository.findByReferenceIdIgnoreCase("REV-rev-usd-1")).thenReturn(Optional.empty());
         when(journalEntryRepository.findByIdForUpdate(originalId)).thenReturn(Optional.of(storedOriginal));
         when(journalEntryRepository.existsByReversedJournalId(originalId)).thenReturn(false);
+        when(reversalRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(pendingReq));
         when(journalPostingRepository.findByJournalEntryIdIn(List.of(originalId))).thenReturn(storedPostings);
 
-        ledgerService.reverseJournal(originalId, "USD refund", "rev-usd-1");
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("lead.bob", "N/A", List.of())
+        );
+        ledgerService.approveReversal(requestId, "rev-usd-1");
 
         assertThat(usdClearing.getBalancePaise()).isZero();
         assertThat(usdPayable.getBalancePaise()).isZero();
@@ -231,15 +243,21 @@ class LedgerCurrencyBoundaryTest {
         );
         ReflectionTestUtils.setField(storedOriginal, "id", originalId);
 
+        UUID requestId = UUID.randomUUID();
+        JournalReversalRequestEntity pendingReq = new JournalReversalRequestEntity(
+                originalId, "Unilateral reversal", ReversalRequestStatus.PENDING, "ops.alice", Instant.now());
+        ReflectionTestUtils.setField(pendingReq, "id", requestId);
+
         when(journalEntryRepository.findByReferenceIdIgnoreCase("REV-rev-self-1")).thenReturn(Optional.empty());
         when(journalEntryRepository.findByIdForUpdate(originalId)).thenReturn(Optional.of(storedOriginal));
         when(journalEntryRepository.existsByReversedJournalId(originalId)).thenReturn(false);
+        when(reversalRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(pendingReq));
 
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(" LEAD.BOB ", "N/A", List.of())
         );
 
-        assertThatThrownBy(() -> ledgerService.reverseJournal(originalId, "Unilateral reversal", "rev-self-1"))
+        assertThatThrownBy(() -> ledgerService.approveReversal(requestId, "rev-self-1"))
                 .isInstanceOf(BusinessRuleViolationException.class)
                 .hasMessageContaining("Two-person separation");
 

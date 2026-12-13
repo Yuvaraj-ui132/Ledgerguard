@@ -10,11 +10,13 @@ import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostedJournalResult;
 import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
-import com.ledgerguard.shared.ConflictException;
+import com.ledgerguard.ledger.ReversalRequestStatus;
+import com.ledgerguard.ledger.ReversalRequestView;
+import com.ledgerguard.shared.BusinessRuleViolationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -70,10 +72,11 @@ class JournalReversalIT {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    void reversesJournalAtomicallyEnforcesGuardsAndRejectsUnauthorizedRoles() throws Exception {
+    void enforcesAuthenticatedTwoStepReversalFlowAuditsBothActorsAndRejectsUnauthorizedCalls() throws Exception {
         String ingestionBearer = TestJwtFactory.bearer("svc.ingestion", "INGESTION");
         String makerBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER");
-        String checkerBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
+        String checkerBobBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
+        String adminAliceBearer = TestJwtFactory.bearer("ops.alice", "ADMIN");
         String auditorBearer = TestJwtFactory.bearer("sec.auditor", "AUDITOR");
 
         AccountView gatewayAsset = ledgerFacade.createAccount(
@@ -102,34 +105,72 @@ class JournalReversalIT {
         assertThat(ledgerFacade.getAccount(gatewayAsset.id()).balancePaise()).isEqualTo(50_000L);
         assertThat(ledgerFacade.getAccount(merchantLiability.id()).balancePaise()).isEqualTo(50_000L);
 
-        // Unauthorized roles (OPS_MAKER and INGESTION) -> 403 Forbidden
-        mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())
-                        .header("Authorization", makerBearer)
-                        .header("Idempotency-Key", "rev-unauth-maker-" + UUID.randomUUID())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                { "reason": "Unauthorized maker attempt" }
-                                """))
-                .andExpect(status().isForbidden());
-
-        mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())
+        // Unauthorized roles (INGESTION) -> 403 Forbidden
+        mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", original.journalEntryId())
                         .header("Authorization", ingestionBearer)
-                        .header("Idempotency-Key", "rev-unauth-ing-" + UUID.randomUUID())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 { "reason": "Unauthorized ingestion attempt" }
                                 """))
                 .andExpect(status().isForbidden());
 
-        // Authorized OPS_CHECKER reversal -> 201 Created, balances return to 0
-        String reversalKey = "rev-key-" + UUID.randomUUID();
-        MvcResult reversalResult = mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())
-                        .header("Authorization", checkerBearer)
-                        .header("Idempotency-Key", reversalKey)
+        // Legacy direct single-call /reverse is blocked with 422 even for OPS_CHECKER
+        mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())
+                        .header("Authorization", checkerBobBearer)
+                        .header("Idempotency-Key", "rev-direct-422-" + UUID.randomUUID())
+                        .header("X-Second-Approver", "senior.priya")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "reason": "Direct single-call attempt", "approvedBy": "senior.priya" }
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
+        // Step 1: Authenticated OPS_MAKER (ops.alice) creates PENDING reversal request
+        MvcResult requestRes = mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", original.journalEntryId())
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 { "reason": "Customer refund before settlement" }
                                 """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.requestedBy").value("ops.alice"))
+                .andReturn();
+
+        ReversalRequestView reversalRequest = objectMapper.readValue(
+                requestRes.getResponse().getContentAsString(),
+                ReversalRequestView.class
+        );
+        assertThat(reversalRequest.status()).isEqualTo(ReversalRequestStatus.PENDING);
+
+        // Duplicate PENDING reversal request for same journal -> 409 Conflict (partial unique index)
+        mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", original.journalEntryId())
+                        .header("Authorization", checkerBobBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "reason": "Duplicate pending request" }
+                                """))
+                .andExpect(status().isConflict());
+
+        // Requester cannot self-approve even if holding ADMIN role -> 422
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalRequest.id())
+                        .header("Authorization", adminAliceBearer)
+                        .header("Idempotency-Key", "rev-self-422-" + UUID.randomUUID()))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
+        // OPS_MAKER cannot approve -> 403 Forbidden
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalRequest.id())
+                        .header("Authorization", makerBearer)
+                        .header("Idempotency-Key", "rev-maker-403-" + UUID.randomUUID()))
+                .andExpect(status().isForbidden());
+
+        // Step 2: Distinct OPS_CHECKER (lead.bob) approves -> 201 Created, balances return to 0
+        String approvalKey = "rev-approve-" + UUID.randomUUID();
+        MvcResult reversalResult = mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalRequest.id())
+                        .header("Authorization", checkerBobBearer)
+                        .header("Idempotency-Key", approvalKey))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.entryType").value("REVERSAL"))
                 .andExpect(jsonPath("$.reversedJournalId").value(original.journalEntryId().toString()))
@@ -140,18 +181,17 @@ class JournalReversalIT {
                 reversalResult.getResponse().getContentAsString(),
                 JournalEntryResponse.class
         );
-        assertThat(reversal.reversalReason()).isEqualTo("Customer refund before settlement");
         assertThat(ledgerFacade.getAccount(gatewayAsset.id()).balancePaise()).isZero();
         assertThat(ledgerFacade.getAccount(merchantLiability.id()).balancePaise()).isZero();
 
-        String storedReversalReason = jdbcTemplate.queryForObject(
-                "SELECT reversal_reason FROM journal_entries WHERE id = ?",
+        String storedReqStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM journal_reversal_requests WHERE id = ?",
                 String.class,
-                reversal.journalEntryId()
+                reversalRequest.id()
         );
-        assertThat(storedReversalReason).isEqualTo("Customer refund before settlement");
+        assertThat(storedReqStatus).isEqualTo("APPROVED");
 
-        // Outbox & Audit Chain verification
+        // Outbox & Audit Chain verification (includes both requestedBy and approvedBy)
         Integer outboxCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM outbox_events WHERE aggregate_id = ? AND event_type = 'JournalEntryReversed'",
                 Integer.class,
@@ -159,12 +199,12 @@ class JournalReversalIT {
         );
         assertThat(outboxCount).isEqualTo(1);
 
-        Integer auditCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'JOURNAL_ENTRY_REVERSED'",
-                Integer.class,
+        String auditPayloadJson = jdbcTemplate.queryForObject(
+                "SELECT payload_json::text FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'JOURNAL_ENTRY_REVERSED'",
+                String.class,
                 reversal.journalEntryId()
         );
-        assertThat(auditCount).isEqualTo(1);
+        assertThat(auditPayloadJson).contains("ops.alice").contains("lead.bob");
 
         mockMvc.perform(get("/api/v1/audit/verify-integrity")
                         .header("Authorization", auditorBearer))
@@ -172,57 +212,31 @@ class JournalReversalIT {
                 .andExpect(jsonPath("$.valid").value(true));
 
         // Idempotent replay with same Idempotency-Key -> 201 with identical body
-        MvcResult replayResult = mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())
-                        .header("Authorization", checkerBearer)
-                        .header("Idempotency-Key", reversalKey)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                { "reason": "Customer refund before settlement" }
-                                """))
+        MvcResult replayResult = mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalRequest.id())
+                        .header("Authorization", checkerBobBearer)
+                        .header("Idempotency-Key", approvalKey))
                 .andExpect(status().isCreated())
                 .andReturn();
         assertThat(objectMapper.readValue(replayResult.getResponse().getContentAsString(), JournalEntryResponse.class))
                 .isEqualTo(reversal);
 
-        // Direct LedgerFacade idempotent replay with identical key returns the same response; mutated reason -> 409 Conflict
-        JournalEntryResponse directReplay = ledgerFacade.reverseJournal(
-                original.journalEntryId(),
-                "Customer refund before settlement",
-                reversalKey
-        );
-        assertThat(directReplay).isEqualTo(reversal);
-
-        assertThatThrownBy(() -> ledgerFacade.reverseJournal(
-                original.journalEntryId(),
-                "Conflicting reversal reason",
-                reversalKey
-        )).isInstanceOf(ConflictException.class);
-
-        // Second reversal with a NEW Idempotency-Key -> 409 Conflict
-        mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", original.journalEntryId())
-                        .header("Authorization", checkerBearer)
-                        .header("Idempotency-Key", "rev-dup-" + UUID.randomUUID())
+        // Requesting another reversal of already-reversed journal -> 409 Conflict
+        mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", original.journalEntryId())
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 { "reason": "Duplicate reversal attempt" }
                                 """))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.status").value(409));
+                .andExpect(status().isConflict());
 
-        // Reversing a REVERSAL journal itself -> 409 Conflict
-        mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", reversal.journalEntryId())
-                        .header("Authorization", checkerBearer)
-                        .header("Idempotency-Key", "rev-of-rev-" + UUID.randomUUID())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                { "reason": "Attempt to reverse a reversal" }
-                                """))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.status").value(409));
+        // Direct LedgerFacade.reverseJournal remains disabled -> 422
+        assertThatThrownBy(() -> ledgerFacade.reverseJournal(original.journalEntryId(), "Bypass", "key-bypass"))
+                .isInstanceOf(BusinessRuleViolationException.class);
     }
 
     @Test
     void rejectsReversalWhenAssetAccountLacksFunds() throws Exception {
+        String makerBearer = TestJwtFactory.bearer("ops.alice", "OPS_MAKER");
         String checkerBearer = TestJwtFactory.bearer("lead.bob", "OPS_CHECKER");
 
         AccountView cashAsset = ledgerFacade.createAccount(
@@ -255,7 +269,6 @@ class JournalReversalIT {
                 )
         ));
 
-        // Spend 40_000 out of cashAsset, leaving 10_000
         ledgerFacade.postJournalEntry(new PostJournalCommand(
                 "PAY-OUT-" + UUID.randomUUID(),
                 "Spend 400",
@@ -268,14 +281,23 @@ class JournalReversalIT {
         ));
         assertThat(ledgerFacade.getAccount(cashAsset.id()).balancePaise()).isEqualTo(10_000L);
 
-        // Reversing deposit (50_000) would drive cashAsset to -40_000 -> 422 Unprocessable Entity
-        mockMvc.perform(post("/api/v1/journals/{journalId}/reverse", deposit.journalEntryId())
-                        .header("Authorization", checkerBearer)
-                        .header("Idempotency-Key", "rev-nsf-" + UUID.randomUUID())
+        MvcResult reqRes = mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", deposit.journalEntryId())
+                        .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 { "reason": "Insufficient funds reversal test" }
                                 """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReversalRequestView reversalRequest = objectMapper.readValue(
+                reqRes.getResponse().getContentAsString(),
+                ReversalRequestView.class
+        );
+
+        // Approving deposit reversal (50_000) would drive cashAsset to -40_000 -> 422 Unprocessable Entity
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", reversalRequest.id())
+                        .header("Authorization", checkerBearer)
+                        .header("Idempotency-Key", "rev-nsf-" + UUID.randomUUID()))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422));
 

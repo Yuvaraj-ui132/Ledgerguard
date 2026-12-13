@@ -101,7 +101,8 @@ class OpsCommandCenterApiIT {
                 "DEMO_SETTLEMENT_CLEARING",
                 "DEMO_GATEWAY_FEE_EXPENSE",
                 "DEMO_GST_INPUT_CREDIT",
-                "DEMO_MERCHANT_PAYABLE"
+                "DEMO_MERCHANT_PAYABLE",
+                "SUSPENSE-CLEARING"
         );
         assertThat(firstSeed.seededPaymentRefs()).containsExactly("RZP_TXN_901", "RZP_TXN_902", "RZP_TXN_903");
         assertThat(firstSeed.sampleRazorpayCsv()).contains("RZP_TXN_901").contains("RZP_TXN_902").contains("RZP_TXN_999");
@@ -150,8 +151,8 @@ class OpsCommandCenterApiIT {
         mockMvc.perform(get("/api/v1/accounts")
                         .header(HttpHeaders.AUTHORIZATION, makerBearer))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content.length()").value(4))
-                .andExpect(jsonPath("$.totalElements").value(4));
+                .andExpect(jsonPath("$.content.length()").value(5))
+                .andExpect(jsonPath("$.totalElements").value(5));
 
         mockMvc.perform(get("/api/v1/journals")
                         .header(HttpHeaders.AUTHORIZATION, makerBearer))

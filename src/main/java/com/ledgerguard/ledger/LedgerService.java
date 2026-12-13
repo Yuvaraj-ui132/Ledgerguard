@@ -8,7 +8,9 @@ import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
+import java.util.LinkedHashMap;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -42,6 +44,7 @@ class LedgerService implements LedgerFacade {
     private final AuditRecorder auditRecorder;
     private final AuditHelper auditHelper;
     private final LedgerGuardMetrics metrics;
+    private final JournalReversalRequestRepository reversalRequestRepository;
 
     LedgerService(
             AccountRepository accountRepository,
@@ -51,7 +54,19 @@ class LedgerService implements LedgerFacade {
             AuditRecorder auditRecorder,
             AuditHelper auditHelper) {
         this(accountRepository, journalEntryRepository, journalPostingRepository,
-                outboxPublisher, auditRecorder, auditHelper, null);
+                outboxPublisher, auditRecorder, auditHelper, null, null);
+    }
+
+    LedgerService(
+            AccountRepository accountRepository,
+            JournalEntryRepository journalEntryRepository,
+            JournalPostingRepository journalPostingRepository,
+            OutboxPublisher outboxPublisher,
+            AuditRecorder auditRecorder,
+            AuditHelper auditHelper,
+            JournalReversalRequestRepository reversalRequestRepository) {
+        this(accountRepository, journalEntryRepository, journalPostingRepository,
+                outboxPublisher, auditRecorder, auditHelper, null, reversalRequestRepository);
     }
 
     @Autowired
@@ -62,7 +77,8 @@ class LedgerService implements LedgerFacade {
             OutboxPublisher outboxPublisher,
             AuditRecorder auditRecorder,
             AuditHelper auditHelper,
-            @Autowired(required = false) LedgerGuardMetrics metrics) {
+            @Autowired(required = false) LedgerGuardMetrics metrics,
+            @Autowired(required = false) JournalReversalRequestRepository reversalRequestRepository) {
         this.accountRepository = accountRepository;
         this.journalEntryRepository = journalEntryRepository;
         this.journalPostingRepository = journalPostingRepository;
@@ -70,6 +86,7 @@ class LedgerService implements LedgerFacade {
         this.auditRecorder = auditRecorder;
         this.auditHelper = auditHelper;
         this.metrics = metrics;
+        this.reversalRequestRepository = reversalRequestRepository;
     }
 
     @Override
@@ -208,6 +225,19 @@ class LedgerService implements LedgerFacade {
             String reason,
             String idempotencyKey,
             String secondApprover) {
+        throw new BusinessRuleViolationException(
+                "Direct single-step journal reversal is disabled; submit a reversal request via "
+                        + "POST /api/v1/journals/{id}/reversal-requests and approve via "
+                        + "POST /api/v1/reversal-requests/{requestId}/approve"
+        );
+    }
+
+    @Override
+    @Transactional
+    public ReversalRequestView requestReversal(UUID originalJournalId, String reason) {
+        if (reversalRequestRepository == null) {
+            throw new IllegalStateException("JournalReversalRequestRepository is not configured");
+        }
         if (originalJournalId == null) {
             throw new IllegalArgumentException("originalJournalId must not be null");
         }
@@ -215,8 +245,69 @@ class LedgerService implements LedgerFacade {
             throw new IllegalArgumentException("Reversal reason must not be blank");
         }
 
+        JournalEntryEntity originalEntry = journalEntryRepository.findByIdForUpdate(originalJournalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Journal entry not found: " + originalJournalId));
+
+        if (originalEntry.getEntryType() == EntryType.REVERSAL) {
+            throw new ConflictException("Cannot reverse a REVERSAL journal entry: " + originalJournalId);
+        }
+        if (originalEntry.getStatus() == JournalStatus.REVERSED
+                || journalEntryRepository.existsByReversedJournalId(originalJournalId)) {
+            throw new ConflictException("Journal entry is already reversed: " + originalJournalId);
+        }
+        if (reversalRequestRepository.existsByJournalEntryIdAndStatus(
+                originalJournalId, ReversalRequestStatus.PENDING)) {
+            throw new ConflictException(
+                    "A PENDING reversal request already exists for journal entry: " + originalJournalId);
+        }
+
+        String requestedBy = auditHelper.currentActor().trim();
         String normalizedReason = reason.trim();
+        Instant now = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
+
+        JournalReversalRequestEntity saved;
+        try {
+            saved = reversalRequestRepository.save(new JournalReversalRequestEntity(
+                    originalJournalId,
+                    normalizedReason,
+                    ReversalRequestStatus.PENDING,
+                    requestedBy,
+                    now
+            ));
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException(
+                    "A PENDING reversal request already exists for journal entry: " + originalJournalId);
+        }
+
+        Map<String, Object> auditPayload = new LinkedHashMap<>();
+        auditPayload.put("reversalRequestId", saved.getId());
+        auditPayload.put("journalEntryId", originalJournalId);
+        auditPayload.put("referenceId", originalEntry.getReferenceId());
+        auditPayload.put("entryType", originalEntry.getEntryType().name());
+        auditPayload.put("requestedBy", requestedBy);
+        auditPayload.put("reason", normalizedReason);
+        auditRecorder.recordEvent("JOURNAL_REVERSAL_REQUESTED", "JOURNAL_REVERSAL_REQUEST", saved.getId(), auditPayload);
+
+        return toReversalRequestView(saved, originalEntry);
+    }
+
+    @Override
+    @Transactional
+    public JournalEntryResponse approveReversal(UUID requestId, String idempotencyKey) {
+        if (reversalRequestRepository == null) {
+            throw new IllegalStateException("JournalReversalRequestRepository is not configured");
+        }
+        if (requestId == null) {
+            throw new IllegalArgumentException("requestId must not be null");
+        }
+
+        JournalReversalRequestEntity reversalRequest = reversalRequestRepository.findByIdForUpdate(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reversal request not found: " + requestId));
+
+        UUID originalJournalId = reversalRequest.getJournalEntryId();
+        String normalizedReason = reversalRequest.getReason().trim();
         String reversalReferenceId = buildReversalReferenceId(originalJournalId, idempotencyKey);
+
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<JournalEntryEntity> existingByKey = journalEntryRepository
                     .findByReferenceIdIgnoreCase(reversalReferenceId);
@@ -238,6 +329,12 @@ class LedgerService implements LedgerFacade {
             }
         }
 
+        if (reversalRequest.getStatus() != ReversalRequestStatus.PENDING) {
+            throw new ConflictException(
+                    "Reversal request " + requestId + " is already in terminal status " + reversalRequest.getStatus()
+            );
+        }
+
         JournalEntryEntity originalEntry = journalEntryRepository.findByIdForUpdate(originalJournalId)
                 .orElseThrow(() -> new ResourceNotFoundException("Journal entry not found: " + originalJournalId));
 
@@ -249,36 +346,21 @@ class LedgerService implements LedgerFacade {
             throw new ConflictException("Journal entry is already reversed: " + originalJournalId);
         }
 
-        String actor = auditHelper.currentActor();
-        String normalizedActor = actor.trim();
+        String approver = auditHelper.currentActor().trim();
+        String requestedBy = reversalRequest.getRequestedBy() == null ? "" : reversalRequest.getRequestedBy().trim();
         String originalCreator = originalEntry.getCreatedBy() == null ? "" : originalEntry.getCreatedBy().trim();
-        if (!originalCreator.isEmpty() && normalizedActor.equalsIgnoreCase(originalCreator)) {
+
+        if (!requestedBy.isEmpty() && approver.equalsIgnoreCase(requestedBy)) {
             throw new BusinessRuleViolationException(
-                    "Two-person separation violation: actor '" + normalizedActor
-                            + "' cannot reverse journal entry created by the same actor"
+                    "Two-person separation violation: reversal approver '" + approver
+                            + "' must be distinct from reversal requester '" + requestedBy + "'"
             );
         }
-        String normalizedSecondApprover = (secondApprover != null && !secondApprover.isBlank())
-                ? secondApprover.trim()
-                : null;
-        if (originalEntry.getEntryType() == EntryType.ADJUSTMENT && normalizedSecondApprover == null) {
+        if (!originalCreator.isEmpty() && approver.equalsIgnoreCase(originalCreator)) {
             throw new BusinessRuleViolationException(
-                    "Two-actor reversal required: reversing an ADJUSTMENT journal requires a distinct second approver via approvedBy or X-Second-Approver"
+                    "Two-person separation violation: reversal approver '" + approver
+                            + "' must be distinct from original journal creator '" + originalCreator + "'"
             );
-        }
-        if (normalizedSecondApprover != null) {
-            if (normalizedSecondApprover.equalsIgnoreCase(normalizedActor)) {
-                throw new BusinessRuleViolationException(
-                        "Two-person separation violation: second approver '" + normalizedSecondApprover
-                                + "' must be distinct from reversing actor '" + normalizedActor + "'"
-                );
-            }
-            if (!originalCreator.isEmpty() && normalizedSecondApprover.equalsIgnoreCase(originalCreator)) {
-                throw new BusinessRuleViolationException(
-                        "Two-person separation violation: second approver '" + normalizedSecondApprover
-                                + "' must be distinct from original journal creator '" + originalCreator + "'"
-                );
-            }
         }
 
         List<JournalPostingEntity> originalPostings =
@@ -300,13 +382,14 @@ class LedgerService implements LedgerFacade {
         LockedAccountsResult locked = lockAndApplyPostings(flippedPostings, originalCurrency, EntryType.REVERSAL);
         List<AccountEntity> lockedAccounts = locked.accounts();
 
+        Instant now = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
         originalEntry.setStatus(JournalStatus.REVERSED);
+        originalEntry.setReversedBy(requestedBy);
+        originalEntry.setReversalApprovedBy(approver);
         journalEntryRepository.save(originalEntry);
 
-        Instant now = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
         String reversalDescription = "Reversal of " + originalEntry.getReferenceId() + ": " + normalizedReason;
-
-        JournalEntryEntity savedReversal = journalEntryRepository.save(new JournalEntryEntity(
+        JournalEntryEntity reversalEntity = new JournalEntryEntity(
                 reversalReferenceId,
                 reversalDescription,
                 EntryType.REVERSAL,
@@ -314,21 +397,99 @@ class LedgerService implements LedgerFacade {
                 JournalStatus.POSTED,
                 originalJournalId,
                 normalizedReason,
-                actor,
+                approver,
                 now
-        ));
+        );
+        reversalEntity.setReversedBy(requestedBy);
+        reversalEntity.setReversalApprovedBy(approver);
+        JournalEntryEntity savedReversal = journalEntryRepository.save(reversalEntity);
 
         List<JournalPostingEntity> savedPostings = persistPostings(
                 savedReversal.getId(), flippedPostings, originalCurrency, now);
         accountRepository.saveAll(lockedAccounts);
 
+        reversalRequest.setStatus(ReversalRequestStatus.APPROVED);
+        reversalRequest.setApprovedBy(approver);
+        reversalRequest.setApprovedAt(now);
+        reversalRequest.setReversalJournalId(savedReversal.getId());
+        reversalRequestRepository.save(reversalRequest);
+
         JournalEntryResponse response = toJournalEntryResponse(savedReversal, savedPostings);
         outboxPublisher.enqueue("JOURNAL_ENTRY", savedReversal.getId(), "JournalEntryReversed", response);
-        auditRecorder.recordEvent("JOURNAL_ENTRY_REVERSED", "JOURNAL_ENTRY", savedReversal.getId(), response);
+
+        Map<String, Object> auditPayload = new LinkedHashMap<>();
+        auditPayload.put("journalEntryId", savedReversal.getId());
+        auditPayload.put("referenceId", savedReversal.getReferenceId());
+        auditPayload.put("entryType", savedReversal.getEntryType().name());
+        auditPayload.put("currency", originalCurrency);
+        auditPayload.put("reversedJournalId", originalJournalId);
+        auditPayload.put("reversalReason", normalizedReason);
+        auditPayload.put("reversalRequestId", reversalRequest.getId());
+        auditPayload.put("requestedBy", requestedBy);
+        auditPayload.put("approvedBy", approver);
+        auditPayload.put("createdAt", savedReversal.getCreatedAt());
+        auditPayload.put("postings", response.postings());
+        auditRecorder.recordEvent("JOURNAL_ENTRY_REVERSED", "JOURNAL_ENTRY", savedReversal.getId(), auditPayload);
+
         if (metrics != null) {
             metrics.recordJournalPosted(savedReversal.getEntryType().name());
         }
         return response;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<ReversalRequestView> listReversalRequests(String status, int page, int size) {
+        if (reversalRequestRepository == null) {
+            throw new IllegalStateException("JournalReversalRequestRepository is not configured");
+        }
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "requestedAt"));
+        ReversalRequestStatus parsedStatus = parseReversalStatus(status);
+        Page<JournalReversalRequestEntity> requestsPage = (parsedStatus != null)
+                ? reversalRequestRepository.findByStatus(parsedStatus, pageable)
+                : reversalRequestRepository.findAll(pageable);
+        if (requestsPage.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        List<UUID> journalIds = requestsPage.getContent().stream()
+                .map(JournalReversalRequestEntity::getJournalEntryId)
+                .distinct()
+                .toList();
+        Map<UUID, JournalEntryEntity> entriesById = journalEntryRepository.findAllById(journalIds).stream()
+                .collect(Collectors.toMap(JournalEntryEntity::getId, Function.identity()));
+        return requestsPage.map(req -> toReversalRequestView(req, entriesById.get(req.getJournalEntryId())));
+    }
+
+    private static ReversalRequestStatus parseReversalStatus(String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return null;
+        }
+        try {
+            return ReversalRequestStatus.valueOf(rawStatus.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid reversal request status: " + rawStatus);
+        }
+    }
+
+    private ReversalRequestView toReversalRequestView(
+            JournalReversalRequestEntity request,
+            JournalEntryEntity originalEntry) {
+        return new ReversalRequestView(
+                request.getId(),
+                request.getJournalEntryId(),
+                originalEntry != null ? originalEntry.getReferenceId() : null,
+                originalEntry != null ? originalEntry.getEntryType() : null,
+                originalEntry != null ? normalizeCurrency(originalEntry.getCurrency()) : null,
+                request.getReason(),
+                request.getStatus(),
+                request.getRequestedBy(),
+                request.getRequestedAt(),
+                request.getApprovedBy(),
+                request.getApprovedAt(),
+                request.getReversalJournalId()
+        );
     }
 
     @Override

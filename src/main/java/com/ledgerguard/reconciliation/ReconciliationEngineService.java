@@ -8,9 +8,11 @@ import com.ledgerguard.ledger.JournalEntryView;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.ConflictException;
 import com.ledgerguard.shared.LedgerGuardMetrics;
 import com.ledgerguard.shared.ResourceNotFoundException;
+import java.util.LinkedHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -288,8 +290,57 @@ class ReconciliationEngineService implements ReconciliationFacade {
         return breakRepository.existsSiblingBreakForProviderReferenceInStatus(
                 sourceProvider,
                 externalReference,
-                List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED),
+                List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED),
                 excludeId);
+    }
+
+    @Override
+    @Transactional
+    public ReconciliationBreakView dismissDuplicateBreak(UUID breakId) {
+        if (breakId == null) {
+            throw new IllegalArgumentException("breakId must not be null");
+        }
+        ReconciliationBreakEntity brk = breakRepository.findByIdForUpdate(breakId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reconciliation break not found: " + breakId));
+
+        if (brk.getBreakReason() != BreakReason.DUPLICATE_SETTLEMENT) {
+            throw new BusinessRuleViolationException(
+                    "Only DUPLICATE_SETTLEMENT breaks can be dismissed via dismiss-duplicate");
+        }
+        BreakStatus previousStatus = brk.getStatus();
+        if (previousStatus == BreakStatus.RESOLVED || previousStatus == BreakStatus.DISMISSED) {
+            throw new ConflictException(
+                    "Reconciliation break " + breakId + " is already in terminal status " + previousStatus);
+        }
+
+        Instant resolvedAt = auditHelper.now();
+        brk.setStatus(BreakStatus.DISMISSED);
+        brk.setResolvedAt(resolvedAt);
+        ReconciliationBreakEntity saved = breakRepository.save(brk);
+
+        SettlementItemEntity item = itemRepository.findById(saved.getSettlementItemId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Settlement item not found for break: " + saved.getSettlementItemId()));
+        SettlementBatchEntity batch = batchRepository.findById(saved.getBatchId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Settlement batch not found for break: " + saved.getBatchId()));
+
+        Map<String, Object> auditPayload = new LinkedHashMap<>();
+        auditPayload.put("breakId", saved.getId());
+        auditPayload.put("batchId", saved.getBatchId());
+        auditPayload.put("sourceProvider", batch.getSourceProvider());
+        auditPayload.put("externalReference", item.getExternalReference());
+        auditPayload.put("breakReason", saved.getBreakReason().name());
+        auditPayload.put("previousStatus", previousStatus.name());
+        auditPayload.put("newStatus", BreakStatus.DISMISSED.name());
+        auditPayload.put("dismissedBy", auditHelper.currentActor());
+        auditRecorder.recordEvent(
+                "RECONCILIATION_BREAK_DISMISSED",
+                "RECONCILIATION_BREAK",
+                saved.getId(),
+                auditPayload);
+
+        return toBreakView(saved, item, batch.getSourceProvider());
     }
 
     private boolean isValidTransition(BreakStatus from, BreakStatus to) {
@@ -435,8 +486,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 breaks.size(),
                 actor,
                 batch.getCreatedAt(),
-                batch.getCompletedAt()
-        );
+                batch.getCompletedAt());
         outboxPublisher.enqueue("RECONCILIATION_BATCH", batch.getId(), "ReconciliationBatchCompleted", outboxPayload);
         if (auditRecorder != null) {
             auditRecorder.recordEvent(
@@ -470,8 +520,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
             int breakCount,
             String uploadedBy,
             Instant createdAt,
-            Instant completedAt
-    ) {
+            Instant completedAt) {
     }
 
     private record BatchAuditPayload(

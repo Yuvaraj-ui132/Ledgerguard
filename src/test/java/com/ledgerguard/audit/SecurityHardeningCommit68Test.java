@@ -82,6 +82,13 @@ class SecurityHardeningCommit68Test {
                 .hasMessageContaining("Fail-closed security error");
 
         assertThatThrownBy(() -> new AuditChainService(
+                repo, tb, jdbc, objectMapper, helper,
+                "replace-with-distinct-at-least-32-char-audit-hmac-secret",
+                strongJwtSecret, unsetProfileEnv))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Fail-closed security error");
+
+        assertThatThrownBy(() -> new AuditChainService(
                 repo, tb, jdbc, objectMapper, helper, strongJwtSecret, strongJwtSecret, unsetProfileEnv))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("distinct");

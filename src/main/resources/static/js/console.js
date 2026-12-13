@@ -167,6 +167,7 @@ async function switchPersona(username, roles, options = {}) {
     }
     await loadAccounts();
     await loadJournals();
+    await loadReversalRequests();
     await loadReconBatches();
     await loadReconBreaks();
     await loadApprovalsQueue();
@@ -235,6 +236,7 @@ function applyManualJwt() {
   showToast('success', 'Custom JWT Applied', `${claims.sub} [${normalizedRoles.join(', ')}] active`);
   Promise.resolve(loadAccounts())
     .then(() => loadJournals())
+    .then(() => loadReversalRequests())
     .then(() => loadReconBatches())
     .then(() => loadReconBreaks())
     .then(() => loadApprovalsQueue())
@@ -1106,22 +1108,30 @@ function formatJournalTimestamp(isoString) {
   });
 }
 
+function hasReversalRequestPrivilege() {
+  const roles = Array.isArray(AuthState.roles) ? AuthState.roles : [];
+  return roles.includes('OPS_MAKER')
+    || roles.includes('OPS_CHECKER')
+    || roles.includes('SENIOR_CHECKER')
+    || roles.includes('ADMIN');
+}
+
 function hasJournalReversalPrivilege() {
   const roles = Array.isArray(AuthState.roles) ? AuthState.roles : [];
   return roles.includes('OPS_CHECKER') || roles.includes('SENIOR_CHECKER') || roles.includes('ADMIN');
 }
 
 function renderJournalsRowAction(journal, entryType, isReversed) {
-  const canReverseRole = hasJournalReversalPrivilege();
-  if (!canReverseRole) {
-    return '<span class="text-[11px] text-slate-500" title="Journal reversal requires OPS_CHECKER, SENIOR_CHECKER, or ADMIN role">Checker / Admin only</span>';
+  const canRequest = hasReversalRequestPrivilege();
+  if (!canRequest) {
+    return '<span class="text-[11px] text-slate-500" title="Reversal request requires OPS_MAKER, OPS_CHECKER, SENIOR_CHECKER, or ADMIN role">Ops / Checker only</span>';
   }
   const disableReverse = isReversed || entryType === 'REVERSAL';
   const disabledTitle = entryType === 'REVERSAL'
     ? 'Reversal contra-entries cannot be reversed'
-    : (isReversed ? 'Journal entry has already been reversed' : 'Post immutable contra-entry reversal');
+    : (isReversed ? 'Journal entry has already been reversed' : 'Request two-step contra-entry reversal');
   return `<button type="button" data-action="open-reversal-modal" data-journal-id="${escapeHtml(journal.id)}" data-reference-id="${escapeHtml(journal.referenceId)}" ${disableReverse ? 'disabled' : ''} title="${escapeHtml(disabledTitle)}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-950/40 text-[11px] font-medium text-rose-200 transition">
-              Reverse
+              Request Reversal
             </button>`;
 }
 
@@ -1254,11 +1264,11 @@ async function loadJournals() {
  * Opens `#reversal-modal` populated with the target journal ID and reference.
  */
 function openReversalModal(journalId, referenceId) {
-  if (!hasJournalReversalPrivilege()) {
+  if (!hasReversalRequestPrivilege()) {
     showToast(
       'warn',
-      'Checker or Admin Role Required',
-      'Journal reversal requires OPS_CHECKER (lead.bob), SENIOR_CHECKER, or ADMIN (admin.dave). Switch persona above and retry.',
+      'Ops Maker / Checker Role Required',
+      'Requesting a reversal requires OPS_MAKER, OPS_CHECKER, SENIOR_CHECKER, or ADMIN. Switch persona above and retry.',
     );
     return;
   }
@@ -1294,7 +1304,7 @@ function closeReversalModal() {
 }
 
 /**
- * Submits POST /api/v1/journals/{id}/reverse with a fresh Idempotency-Key and `{ reason }`.
+ * Submits POST /api/v1/journals/{id}/reversal-requests to queue a two-step reversal request.
  */
 async function submitJournalReversal() {
   if (JournalsState.isReversing || !JournalsState.targetJournalId) {
@@ -1310,35 +1320,195 @@ async function submitJournalReversal() {
   }
 
   if (!AuthState.token) {
-    showToast('warn', 'Authentication Required', 'Switch persona to Ops Checker (lead.bob) or Admin (admin.dave) before reversing journals.');
+    showToast('warn', 'Authentication Required', 'Switch persona before requesting a journal reversal.');
     return null;
   }
 
   const journalId = JournalsState.targetJournalId;
   const referenceId = JournalsState.targetReferenceId || journalId;
-  const idempotencyKey = `rev-${journalId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   JournalsState.isReversing = true;
   if (confirmBtn) {
     confirmBtn.disabled = true;
   }
 
   try {
-    const data = await apiFetch(`/api/v1/journals/${encodeURIComponent(journalId)}/reverse`, {
+    const data = await apiFetch(`/api/v1/journals/${encodeURIComponent(journalId)}/reversal-requests`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+
+    closeReversalModal();
+    showToast(
+      'success',
+      'Reversal Request Submitted',
+      `Request ${String(data.id || '').slice(0, 12)}… for ${referenceId} queued by ${data.requestedBy || AuthState.username}. Have a distinct Checker/Admin approve below.`,
+    );
+    await loadReversalRequests();
+    await loadJournals();
+    return data;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Role Required',
+        'Requesting journal reversals requires OPS_MAKER, OPS_CHECKER, SENIOR_CHECKER, or ADMIN role.',
+      );
+    } else if (status === 409) {
+      if (String((error && error.detail) || '').toLowerCase().includes('already reversed')) {
+        JournalsState.reversedIds.add(String(journalId));
+      }
+      closeReversalModal();
+      showToast('error', '409 Reversal Conflict', (error && error.detail) || 'Reversal request cannot be created.');
+      await loadReversalRequests();
+      await loadJournals();
+    } else {
+      showToast('error', 'Reversal Request Failed', (error && (error.detail || error.message)) || 'Unable to create reversal request');
+    }
+    return null;
+  } finally {
+    JournalsState.isReversing = false;
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Fetches paginated reversal requests from GET /api/v1/reversal-requests and renders `#reversal-requests-table-body`.
+ */
+async function loadReversalRequests() {
+  const emptyStateEl = document.getElementById('reversal-requests-empty-state');
+  const tableWrapperEl = document.getElementById('reversal-requests-table-wrapper');
+  const tbodyEl = document.getElementById('reversal-requests-table-body');
+  const countBadgeEl = document.getElementById('reversal-requests-count-badge');
+  const refreshBtn = document.getElementById('btn-refresh-reversal-requests');
+  if (!emptyStateEl || !tableWrapperEl || !tbodyEl || !countBadgeEl) {
+    return null;
+  }
+
+  if (!AuthState.token) {
+    tbodyEl.innerHTML = '';
+    tableWrapperEl.classList.add('hidden');
+    emptyStateEl.classList.remove('hidden');
+    countBadgeEl.textContent = 'Auth Required';
+    return null;
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+  }
+
+  try {
+    const pageData = await apiFetch('/api/v1/reversal-requests?page=0&size=25');
+    const items = Array.isArray(pageData && pageData.content) ? pageData.content : [];
+    const pendingCount = items.filter((r) => String(r.status || '').toUpperCase() === 'PENDING').length;
+    countBadgeEl.textContent = `${pendingCount} Pending`;
+
+    if (items.length === 0) {
+      tbodyEl.innerHTML = '';
+      tableWrapperEl.classList.add('hidden');
+      emptyStateEl.classList.remove('hidden');
+      return [];
+    }
+
+    const canApproveRole = hasJournalReversalPrivilege();
+    const activeUserLower = String(AuthState.username || '').trim().toLowerCase();
+
+    tbodyEl.innerHTML = items.map((req) => {
+      const reqId = String(req.id || '');
+      const status = String(req.status || 'PENDING').toUpperCase();
+      const requester = String(req.requestedBy || '—');
+      const isSameAsRequester = Boolean(activeUserLower && requester.toLowerCase() === activeUserLower);
+      const statusClass = status === 'APPROVED'
+        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+        : (status === 'REJECTED'
+          ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+          : 'bg-amber-500/15 text-amber-300 border-amber-500/40');
+
+      const approvedMeta = req.approvedBy
+        ? `<div class="text-[10px] text-slate-400 mono-code mt-0.5">by ${escapeHtml(req.approvedBy)}</div>`
+        : '';
+
+      let actionHtml;
+      if (status !== 'PENDING') {
+        actionHtml = `<span class="text-[11px] text-slate-500 mono-code">${escapeHtml(status)}</span>`;
+      } else if (!canApproveRole) {
+        actionHtml = '<span class="text-[11px] text-slate-500" title="Approval requires OPS_CHECKER, SENIOR_CHECKER, or ADMIN">Checker / Admin only</span>';
+      } else {
+        const selfHint = isSameAsRequester
+          ? '<span class="mr-1.5 text-[10px] text-amber-300" title="Authenticated operator matches requester — backend enforces 422">Same actor</span>'
+          : '';
+        actionHtml = `${selfHint}<button type="button" data-action="approve-reversal" data-request-id="${escapeHtml(reqId)}" data-journal-ref="${escapeHtml(req.journalReferenceId || '')}" class="px-2.5 py-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 text-[11px] font-medium text-emerald-200 transition">
+          Approve Reversal
+        </button>`;
+      }
+
+      return `
+        <tr class="hover:bg-slate-900/70 transition-colors">
+          <td class="px-3 py-2.5 mono-code text-[11px] text-slate-400 whitespace-nowrap">${escapeHtml(formatJournalTimestamp(req.requestedAt))}</td>
+          <td class="px-3 py-2.5">
+            <div class="mono-code text-sky-300 font-medium">${escapeHtml(req.journalReferenceId || String(req.journalEntryId || '').slice(0, 12))}</div>
+            <div class="text-[10px] text-slate-400 mono-code">${escapeHtml(req.journalEntryType || '')}</div>
+          </td>
+          <td class="px-3 py-2.5 max-w-[220px]">
+            <div class="text-slate-200 truncate" title="${escapeHtml(req.reason || '')}">${escapeHtml(req.reason || '')}</div>
+          </td>
+          <td class="px-3 py-2.5 mono-code text-[11px] text-slate-300 whitespace-nowrap">${escapeHtml(requester)}</td>
+          <td class="px-3 py-2.5 whitespace-nowrap">
+            <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold ${statusClass}">${escapeHtml(status)}</span>
+            ${approvedMeta}
+          </td>
+          <td class="px-3 py-2.5 text-right whitespace-nowrap">${actionHtml}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tableWrapperEl.classList.remove('hidden');
+    emptyStateEl.classList.add('hidden');
+    return items;
+  } catch (error) {
+    countBadgeEl.textContent = 'Load Error';
+    showToast('error', 'Failed to Load Reversal Requests', (error && (error.detail || error.message)) || 'Unable to query /api/v1/reversal-requests');
+    return null;
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Approves a pending reversal request via POST /api/v1/reversal-requests/{requestId}/approve.
+ */
+async function approveReversalRequest(requestId, journalRef) {
+  if (!requestId) {
+    return null;
+  }
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to a Checker or Admin before approving reversals.');
+    return null;
+  }
+
+  const idempotencyKey = `rev-app-${requestId}-${Date.now()}`;
+  try {
+    const data = await apiFetch(`/api/v1/reversal-requests/${encodeURIComponent(requestId)}/approve`, {
       method: 'POST',
       headers: {
         'Idempotency-Key': idempotencyKey,
       },
-      body: JSON.stringify({ reason }),
     });
 
-    JournalsState.reversedIds.add(String(journalId));
-    closeReversalModal();
+    if (data && data.reversedJournalId) {
+      JournalsState.reversedIds.add(String(data.reversedJournalId));
+    }
     showToast(
       'success',
       'Contra-Entry Reversal Posted',
-      `Reversed ${referenceId} via ${data.referenceId || data.id}.`,
+      `Approved reversal of ${journalRef || requestId} via ${data.referenceId || data.journalEntryId}.`,
     );
     await loadAccounts();
+    await loadReversalRequests();
     await loadJournals();
     return data;
   } catch (error) {
@@ -1347,24 +1517,19 @@ async function submitJournalReversal() {
       showToast(
         'error',
         '403 Forbidden — Checker or Admin Role Required',
-        'Journal reversal requires OPS_CHECKER (lead.bob), SENIOR_CHECKER, or ADMIN (admin.dave). Switch persona above and retry.',
+        'Approving journal reversals requires OPS_CHECKER, SENIOR_CHECKER, or ADMIN.',
       );
-    } else if (status === 409) {
-      if (String((error && error.detail) || '').toLowerCase().includes('already reversed')) {
-        JournalsState.reversedIds.add(String(journalId));
-      }
-      closeReversalModal();
-      showToast('error', '409 Reversal Conflict', (error && error.detail) || 'Journal entry cannot be reversed.');
-      await loadJournals();
+    } else if (status === 422) {
+      showToast(
+        'error',
+        '422 Two-Person Separation Violation',
+        (error && (error.detail || error.message)) || 'Approver must differ from both requester and original journal creator.',
+      );
     } else {
-      showToast('error', 'Reversal Failed', (error && (error.detail || error.message)) || 'Unable to reverse journal');
+      showToast('error', 'Reversal Approval Failed', (error && (error.detail || error.message)) || 'Unable to approve reversal request');
     }
+    await loadReversalRequests();
     return null;
-  } finally {
-    JournalsState.isReversing = false;
-    if (confirmBtn) {
-      confirmBtn.disabled = false;
-    }
   }
 }
 
@@ -1898,9 +2063,14 @@ function renderReconBreaksTable() {
           </span>
         </td>
         <td class="px-2.5 py-2.5 text-right whitespace-nowrap">
-          <button type="button" data-action="select-break-triage" data-break-id="${escapeHtml(breakId)}" class="px-2.5 py-1 rounded border text-[11px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/60 text-sky-200'}">
-            ${isSelected ? 'Selected' : 'AI Triage'}
-          </button>
+          <div class="inline-flex items-center justify-end gap-1.5">
+            ${(reason === 'DUPLICATE_SETTLEMENT' && status !== 'DISMISSED' && status !== 'RESOLVED')
+              ? `<button type="button" data-action="dismiss-duplicate" data-break-id="${escapeHtml(breakId)}" class="px-2 py-1 rounded border border-amber-500/40 bg-amber-950/40 hover:bg-amber-900/60 text-[11px] font-medium text-amber-200 transition">Dismiss Duplicate</button>`
+              : ''}
+            <button type="button" data-action="select-break-triage" data-break-id="${escapeHtml(breakId)}" class="px-2.5 py-1 rounded border text-[11px] font-medium transition ${isSelected ? 'border-sky-400 bg-sky-500/20 text-sky-200' : 'border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/60 text-sky-200'}">
+              ${isSelected ? 'Selected' : 'AI Triage'}
+            </button>
+          </div>
         </td>
       </tr>
     `;
@@ -1908,6 +2078,35 @@ function renderReconBreaksTable() {
 
   tableWrapperEl.classList.remove('hidden');
   emptyStateEl.classList.add('hidden');
+}
+
+/**
+ * Dismisses a DUPLICATE_SETTLEMENT break via POST /api/v1/reconciliation/breaks/{breakId}/dismiss-duplicate.
+ */
+async function dismissDuplicateBreak(breakId) {
+  if (!breakId || !AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch to Ops Maker, Checker, or Admin before dismissing breaks.');
+    return null;
+  }
+  try {
+    const updated = await apiFetch(`/api/v1/reconciliation/breaks/${encodeURIComponent(breakId)}/dismiss-duplicate`, {
+      method: 'POST',
+    });
+    showToast(
+      'success',
+      'Duplicate Break Dismissed',
+      `Break ${String(breakId).slice(0, 8)}… (${updated.externalReference || ''}) transitioned to DISMISSED.`,
+    );
+    await loadReconBreaks();
+    return updated;
+  } catch (error) {
+    showToast(
+      'error',
+      'Dismiss Duplicate Failed',
+      (error && (error.detail || error.message)) || 'Unable to dismiss duplicate break',
+    );
+    return null;
+  }
 }
 
 /**
@@ -3306,6 +3505,16 @@ function bindConsoleEventHandlers() {
         break;
       case 'load-journals':
         loadJournals();
+        loadReversalRequests();
+        break;
+      case 'load-reversal-requests':
+        loadReversalRequests();
+        break;
+      case 'approve-reversal':
+        approveReversalRequest(actionEl.dataset.requestId || '', actionEl.dataset.journalRef || '');
+        break;
+      case 'dismiss-duplicate':
+        dismissDuplicateBreak(actionEl.dataset.breakId || '');
         break;
       case 'close-reversal-modal':
         closeReversalModal();
@@ -3439,6 +3648,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderPersonaBar();
     await loadAccounts();
     await loadJournals();
+    await loadReversalRequests();
     await loadReconBatches();
     await loadReconBreaks();
     await loadApprovalsQueue();

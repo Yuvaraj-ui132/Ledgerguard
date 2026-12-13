@@ -41,4 +41,6 @@ public interface ReconciliationFacade {
     boolean hasSettledOrPendingDuplicate(UUID currentBreakId, String sourceProvider, String externalReference);
 
     void transitionBreakStatus(UUID breakId, BreakStatus expectedCurrentStatus, BreakStatus newStatus);
+
+    ReconciliationBreakView dismissDuplicateBreak(UUID breakId);
 }

@@ -4,9 +4,11 @@ import com.ledgerguard.audit.AuditRecorder;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.BusinessRuleViolationException;
+import com.ledgerguard.shared.ConflictException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -14,6 +16,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -21,7 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class JournalReversalSeparationTest {
@@ -29,6 +34,8 @@ class JournalReversalSeparationTest {
     private AccountRepository accountRepository;
     private JournalEntryRepository journalEntryRepository;
     private JournalPostingRepository journalPostingRepository;
+    private JournalReversalRequestRepository reversalRequestRepository;
+    private AuditRecorder auditRecorder;
     private LedgerService ledgerService;
 
     @BeforeEach
@@ -36,13 +43,16 @@ class JournalReversalSeparationTest {
         accountRepository = mock(AccountRepository.class);
         journalEntryRepository = mock(JournalEntryRepository.class);
         journalPostingRepository = mock(JournalPostingRepository.class);
+        reversalRequestRepository = mock(JournalReversalRequestRepository.class);
+        auditRecorder = mock(AuditRecorder.class);
         ledgerService = new LedgerService(
                 accountRepository,
                 journalEntryRepository,
                 journalPostingRepository,
                 mock(OutboxPublisher.class),
-                mock(AuditRecorder.class),
-                new AuditHelper()
+                auditRecorder,
+                new AuditHelper(),
+                reversalRequestRepository
         );
     }
 
@@ -52,8 +62,9 @@ class JournalReversalSeparationTest {
     }
 
     @Test
-    void rejectsAdjustmentReversalWithoutDistinctSecondApproverAndPermitsTwoActorReversal() {
+    void enforcesAuthenticatedTwoStepReversalAcrossRequesterApproverAndOriginalCreator() {
         UUID originalId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
         UUID expenseId = UUID.randomUUID();
         UUID clearingId = UUID.randomUUID();
 
@@ -85,6 +96,15 @@ class JournalReversalSeparationTest {
         when(journalEntryRepository.findByReferenceIdIgnoreCase(any())).thenReturn(Optional.empty());
         when(journalEntryRepository.findByIdForUpdate(originalId)).thenReturn(Optional.of(adjustmentEntry));
         when(journalEntryRepository.existsByReversedJournalId(originalId)).thenReturn(false);
+        when(reversalRequestRepository.existsByJournalEntryIdAndStatus(originalId, ReversalRequestStatus.PENDING))
+                .thenReturn(false);
+        when(reversalRequestRepository.save(any())).thenAnswer(inv -> {
+            JournalReversalRequestEntity entity = inv.getArgument(0);
+            if (entity.getId() == null) {
+                ReflectionTestUtils.setField(entity, "id", requestId);
+            }
+            return entity;
+        });
         when(journalPostingRepository.findByJournalEntryIdIn(List.of(originalId))).thenReturn(postings);
         when(accountRepository.findAllByIdInOrderByIdAsc(anyList())).thenReturn(List.of(expense, clearing));
         when(journalEntryRepository.save(any())).thenAnswer(inv -> {
@@ -96,35 +116,77 @@ class JournalReversalSeparationTest {
         });
         when(journalPostingRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
 
+        // 0. Direct single-step reverseJournal(...) is disabled -> 422
+        assertThatThrownBy(() -> ledgerService.reverseJournal(originalId, "Direct attempt", "rev-direct-1"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Direct single-step");
+
+        // 1. Authenticated OPS_MAKER (ops.alice) requests reversal -> PENDING request recorded
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
-                "admin.dave",
+                "ops.alice",
                 "N/A",
-                List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+                List.of(new SimpleGrantedAuthority("ROLE_OPS_MAKER"))
         ));
+        ReversalRequestView pendingView = ledgerService.requestReversal(originalId, "Reverse duplicate adjustment");
+        assertThat(pendingView.id()).isEqualTo(requestId);
+        assertThat(pendingView.status()).isEqualTo(ReversalRequestStatus.PENDING);
+        assertThat(pendingView.requestedBy()).isEqualTo("ops.alice");
 
-        // 1. Missing secondApprover -> 422
-        assertThatThrownBy(() -> ledgerService.reverseJournal(originalId, "Unilateral checker reversal", "rev-adj-1"))
+        JournalReversalRequestEntity storedRequest = new JournalReversalRequestEntity(
+                originalId,
+                "Reverse duplicate adjustment",
+                ReversalRequestStatus.PENDING,
+                "ops.alice",
+                pendingView.requestedAt()
+        );
+        ReflectionTestUtils.setField(storedRequest, "id", requestId);
+        when(reversalRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(storedRequest));
+
+        // Duplicate PENDING reversal request -> 409 ConflictException
+        when(reversalRequestRepository.existsByJournalEntryIdAndStatus(originalId, ReversalRequestStatus.PENDING))
+                .thenReturn(true);
+        assertThatThrownBy(() -> ledgerService.requestReversal(originalId, "Duplicate pending attempt"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("PENDING");
+
+        // 2. Requester attempting self-approval (ops.alice) -> 422
+        assertThatThrownBy(() -> ledgerService.approveReversal(requestId, "rev-app-self"))
                 .isInstanceOf(BusinessRuleViolationException.class)
-                .hasMessageContaining("distinct second approver");
+                .hasMessageContaining("must be distinct from reversal requester");
 
-        // 2. secondApprover == reversing actor -> 422
-        assertThatThrownBy(() -> ledgerService.reverseJournal(originalId, "Self co-sign", "rev-adj-2", "admin.dave"))
-                .isInstanceOf(BusinessRuleViolationException.class)
-                .hasMessageContaining("must be distinct from reversing actor");
-
-        // 3. secondApprover == original adjustment creator -> 422
-        assertThatThrownBy(() -> ledgerService.reverseJournal(originalId, "Creator co-sign", "rev-adj-3", "lead.bob"))
+        // 3. Original journal creator (lead.bob, case/whitespace variant) attempting approval -> 422
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                " LEAD.BOB ",
+                "N/A",
+                List.of(new SimpleGrantedAuthority("ROLE_OPS_CHECKER"))
+        ));
+        assertThatThrownBy(() -> ledgerService.approveReversal(requestId, "rev-app-creator"))
                 .isInstanceOf(BusinessRuleViolationException.class)
                 .hasMessageContaining("must be distinct from original journal creator");
 
-        // 4. Distinct secondApprover (senior.priya != admin.dave && != lead.bob) -> succeeds
-        JournalEntryResponse reversed = ledgerService.reverseJournal(
-                originalId,
-                "Two-actor verified adjustment reversal",
-                "rev-adj-4",
-                "senior.priya"
-        );
+        // 4. Distinct SENIOR_CHECKER / ADMIN (senior.priya != ops.alice && != lead.bob) approves -> succeeds
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "senior.priya",
+                "N/A",
+                List.of(new SimpleGrantedAuthority("ROLE_SENIOR_CHECKER"))
+        ));
+        JournalEntryResponse reversed = ledgerService.approveReversal(requestId, "rev-app-ok");
         assertThat(reversed.entryType()).isEqualTo(EntryType.REVERSAL);
         assertThat(reversed.reversedJournalId()).isEqualTo(originalId);
+        assertThat(storedRequest.getStatus()).isEqualTo(ReversalRequestStatus.APPROVED);
+        assertThat(storedRequest.getApprovedBy()).isEqualTo("senior.priya");
+
+        ArgumentCaptor<Object> auditCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(auditRecorder).recordEvent(
+                eq("JOURNAL_ENTRY_REVERSED"),
+                eq("JOURNAL_ENTRY"),
+                eq(reversed.journalEntryId()),
+                auditCaptor.capture()
+        );
+        @SuppressWarnings("unchecked")
+        Map<String, Object> auditPayload = (Map<String, Object>) auditCaptor.getValue();
+        assertThat(auditPayload)
+                .containsEntry("requestedBy", "ops.alice")
+                .containsEntry("approvedBy", "senior.priya");
     }
 }

@@ -54,6 +54,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
             "ledgerguard-test-hmac-sha256-secret-key-at-least-32-bytes",
             "ledgerguard-test-audit-hmac-sha256-secret-key-at-least-32-bytes",
             "replace-with-at-least-32-char-base64-or-hex-secret",
+            "replace-with-distinct-at-least-32-char-audit-hmac-secret",
             "changeme",
             "secret",
             "dev-secret",

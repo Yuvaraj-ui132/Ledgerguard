@@ -86,4 +86,9 @@ class ReconciliationController {
             @RequestParam(defaultValue = "50") int size) {
         return ResponseEntity.ok(reconciliationFacade.listBreaks(batchId, status, page, size));
     }
+
+    @PostMapping("/breaks/{breakId}/dismiss-duplicate")
+    ResponseEntity<ReconciliationBreakView> dismissDuplicateBreak(@PathVariable UUID breakId) {
+        return ResponseEntity.ok(reconciliationFacade.dismissDuplicateBreak(breakId));
+    }
 }

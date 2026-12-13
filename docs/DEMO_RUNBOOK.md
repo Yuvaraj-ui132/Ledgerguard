@@ -24,9 +24,9 @@ Once `/actuator/health` reports `UP`, open:
 - **Ops Command Center UI:** `http://localhost:8080/`
 - **Interactive Swagger UI (OpenAPI 3):** `http://localhost:8080/swagger-ui.html` (also linked as **API Docs (Swagger)** in the top header bar)
 
-### 2. Cloud `prod` Mode Note
+### 2. Cloud `prod` / `cloud` Mode Note
 
-In `prod` deployments (see [Free-Tier Cloud Deployment Guide](FREE_TIER_DEPLOYMENT.md)), `@Profile("!prod")` disables `POST /api/v1/dev/token` and `POST /api/v1/dev/seed-demo` for security.
+In `prod` or `cloud` deployments (see [Free-Tier Cloud Deployment Guide](FREE_TIER_DEPLOYMENT.md)), dev endpoints are registered **only** under `@Profile({"local", "dev", "test"})` (and `POST /api/v1/dev/token` additionally requires `ledgerguard.security.dev-auth-enabled=true`), so `POST /api/v1/dev/token` and `POST /api/v1/dev/seed-demo` are disabled in `cloud`/`prod` for security.
 - Instead of the 1-click persona buttons, click **Custom JWT** in the top header bar, paste a valid Bearer JWT into `#manual-jwt-input`, and click **Apply Token**.
 - The live API health indicator (`#actuator-health-badge`) and Swagger UI (`GET /swagger-ui.html`) remain accessible for read/authorized inspection.
 
@@ -38,9 +38,9 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 
 | Persona Button | Username | Role | Key Permissions Demonstrated |
 | :--- | :--- | :--- | :--- |
-| **Ops Maker** *(auto-selected on load)* | `ops.alice` | `OPS_MAKER` | Seed demo sandbox (`!prod`), upload settlement CSVs, run AI triage, submit Maker proposals |
-| **Ingestion** | `svc.ingestion` | `INGESTION` | Capture payments (`POST /api/v1/payments`), reverse journals (`POST /api/v1/journals/{id}/reverse`) |
-| **Ops Checker** | `lead.bob` | `OPS_CHECKER` | Approve/reject queued Maker adjustments (blocked from approving own Maker requests) |
+| **Ops Maker** *(auto-selected on load)* | `ops.alice` | `OPS_MAKER` | Seed demo sandbox (`local`/`dev`), request reversals (`POST /api/v1/journals/{id}/reversal-requests`), upload CSVs, dismiss duplicate breaks, run AI triage, submit Maker proposals |
+| **Ingestion** | `svc.ingestion` | `INGESTION` | Capture `PAYMENT` journals (`POST /api/v1/payments`, `POST /api/v1/journals`) |
+| **Ops Checker** | `lead.bob` | `OPS_CHECKER` | Approve/reject queued Maker adjustments & two-step journal reversals (distinct from requester & original creator), dismiss duplicate breaks |
 | **Auditor** | `audit.carol` | `AUDITOR` | Inspect live Micrometer metrics (`/actuator/metrics/*`), verify SHA-256 audit hash chain |
 | **Admin** | `admin.dave` | `ADMIN` | Cross-module admin access including Outbox Dead-Letter Queue (`DLQ`) inspection & event replay |
 
@@ -54,12 +54,12 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 
 1. Confirm the active tab is **`1. Double-Entry Ledger & Ingestion`** (`tab-ledger`) and the header badge shows **`Ops Maker`** (`ops.alice`) and **`API: UP`**.
 2. In the **Quickstart Sandbox Bar** (`#seed-bar`), click **`Seed Demo Ledger & Sample CSV`**.
-   - `POST /api/v1/dev/seed-demo` seeds 4 canonical accounts (`DEMO_SETTLEMENT_CLEARING`, `DEMO_GATEWAY_FEE_EXPENSE`, `DEMO_GST_INPUT_CREDIT`, `DEMO_MERCHANT_PAYABLE`), 3 payment journals (`RZP_TXN_901` = `10,000` paise, `RZP_TXN_902` = `25,000` paise, `RZP_TXN_903` = `50,000` paise), and caches the sample Razorpay CSV in `#seed-status-badge` (`4 Demo Accounts • 3 Payments • Sample CSV Ready`).
+   - `POST /api/v1/dev/seed-demo` seeds **5** canonical accounts (`DEMO_SETTLEMENT_CLEARING`, `DEMO_GATEWAY_FEE_EXPENSE`, `DEMO_GST_INPUT_CREDIT`, `DEMO_MERCHANT_PAYABLE`, `SUSPENSE-CLEARING`), 3 payment journals (`RZP_TXN_901` = `10,000` paise, `RZP_TXN_902` = `25,000` paise, `RZP_TXN_903` = `50,000` paise), and caches the sample Razorpay CSV in `#seed-status-badge` (`5 Demo Accounts • 3 Payments • Sample CSV Ready`).
    - *(Optional verification)* Click **`Seed Demo Ledger & Sample CSV`** a second time to observe `alreadySeeded = true` and a `"Demo Data Reused (Idempotent)"` toast with zero duplicate postings.
 3. Inspect **Chart of Accounts & Live Trial Balance**:
    - `DEMO_SETTLEMENT_CLEARING` (`ASSET`): `85,000` paise (`₹850.00`)
    - `DEMO_MERCHANT_PAYABLE` (`LIABILITY`): `85,000` paise (`₹850.00`)
-   - `DEMO_GATEWAY_FEE_EXPENSE` (`EXPENSE`) & `DEMO_GST_INPUT_CREDIT` (`ASSET`): `0` paise (`₹0.00`)
+   - `DEMO_GATEWAY_FEE_EXPENSE` (`EXPENSE`), `DEMO_GST_INPUT_CREDIT` (`ASSET`), & `SUSPENSE-CLEARING` (`LIABILITY`): `0` paise (`₹0.00`)
    - Verify the Trial Balance pill displays **`Debits ₹850.00 = Credits ₹850.00 • BALANCED`**.
 
 ---
@@ -68,9 +68,9 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 
 **Goal:** Prove idempotency replay safety, SHA-256 payload-drift rejection (`409 Conflict`), and immutable contra-entry reversals.
 
-1. In the top **Persona Switcher**, click **`Ingestion`** (`svc.ingestion`) — payment capture (`POST /api/v1/payments`) and journal reversals (`POST /api/v1/journals/{id}/reverse`) are restricted to `INGESTION` or `ADMIN`.
+1. In the top **Persona Switcher**, click **`Ingestion`** (`svc.ingestion`) — payment capture (`POST /api/v1/payments` / `POST /api/v1/journals` with `EntryType.PAYMENT` only) is restricted to `INGESTION` or `ADMIN`.
 2. Under **Idempotent Payment Capture & Replay Sandbox**:
-   - Keep or regenerate `Idempotency-Key` (click **`New Key`**), keep **Gateway Payment Ref** (e.g., `RZP_TXN_LIVE_01`) and **Amount (Paise)** (`12500` / `₹125.00`), and verify **Debit Account** (`DEMO_SETTLEMENT_CLEARING`) and **Credit Account** (`DEMO_MERCHANT_PAYABLE`).
+   - Keep or regenerate `Idempotency-Key` (click **`New Key`**), keep **Gateway Payment Ref** (e.g., `RZP_TXN_LIVE_01`) and **Amount (Paise)** (`12500` / `₹125.00`), and verify **Debit Account** (`DEMO_SETTLEMENT_CLEARING`, `ASSET`) and **Credit Account** (`DEMO_MERCHANT_PAYABLE`, `LIABILITY`).
    - Click **`Capture Payment`**. Observe `201 Created`, **`NEW POSTING`** in the result box, and the Trial Balance incrementing cleanly to `₹975.00 = ₹975.00 • BALANCED`.
 3. **Replay Test (Zero Duplicate Posting):**
    - Without changing any fields or `Idempotency-Key`, click **`Replay Same Idempotency Key`**.
@@ -78,9 +78,10 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 4. **Payload-Drift Guard (`409 Conflict`):**
    - Keep the **same `Idempotency-Key`**, change **Amount (Paise)** from `12500` to `12600`, and click **`Replay Same Idempotency Key`** again.
    - Observe the **`409 Conflict`** toast/banner rejecting canonical SHA-256 payload drift on a used idempotency key.
-5. **Immutable Contra-Entry Reversal:**
-   - Scroll to **Recent Double-Entry Journals & Immutable Contra-Entry Reversal**, locate the newly created `RZP_TXN_LIVE_01` row, click **`Reverse`**, enter a reason in the modal, and click **`Confirm Contra-Entry Reversal`**.
-   - Observe the original journal marked `REVERSED`, a new `REVERSAL` contra-entry row appended (never `DELETE`/`UPDATE`), and the Trial Balance returning to `₹850.00 = ₹850.00 • BALANCED`.
+5. **Authenticated Two-Step Contra-Entry Reversal:**
+   - Switch to **`Ops Maker`** (`ops.alice`), locate `RZP_TXN_LIVE_01` in **Recent Double-Entry Journals & Immutable Contra-Entry Reversal**, click **`Request Reversal`**, enter a reason, and click **`Submit Reversal Request`** (`POST /api/v1/journals/{id}/reversal-requests`).
+   - Observe the new `PENDING` entry in **Pending & Recent Reversal Requests** (`requestedBy = ops.alice`).
+   - Switch to **`Ops Checker`** (`lead.bob`) — or **`Admin`** (`admin.dave`) — and click **`Approve Reversal`** (`POST /api/v1/reversal-requests/{requestId}/approve`). Observe the original journal marked `REVERSED`, a new `REVERSAL` contra-entry row appended (never `DELETE`/`UPDATE`), and the Trial Balance returning to `₹850.00 = ₹850.00 • BALANCED`.
 
 ---
 
@@ -92,15 +93,15 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 2. Click tab **`2. 3-Pass Reconciliation & AI Triage`** (`tab-recon`).
 3. Under **3-Pass Gateway Settlement CSV Upload & Batch History**:
    - Click **`Load Sample Razorpay CSV`** to populate the CSV preview with the 3 seeded rows:
-     - `RZP_TXN_901` (`10000` paise, exact match)
-     - `RZP_TXN_902` (`24410` paise settled, `590` paise reported fee MDR + 18% GST vs `25000` paise ledger entry)
+     - `RZP_TXN_901` (`10000` paise, Pass 1 exact match)
+     - `RZP_TXN_902` (`24410` paise settled, `590` paise MDR + 18% GST fee vs `25000` paise ledger entry — Pass 2 fee-adjusted match within `200 bps + 200p` tolerance)
      - `RZP_TXN_999` (`15000` paise settled, missing in internal ledger)
    - Click **`Run 3-Pass Reconciliation`** (`POST /api/v1/reconciliation/batches/upload`).
 4. Inspect the **Reconciliation Breaks Workbench** below:
-   - Observe breaks generated (such as `AMOUNT_MISMATCH_BEYOND_TOLERANCE` and `MISSING_INTERNAL_ENTRY`) with exact integer paise variances.
-5. Click **`AI Triage`** on a break row (e.g., `RZP_TXN_902`):
+   - Observe the **`MISSING_INTERNAL_ENTRY`** break generated for `RZP_TXN_999` with exact integer paise variance (`+15000` paise). *(Any `DUPLICATE_SETTLEMENT` copy created by re-uploading an unsettled reference can also be cleared via **`Dismiss Duplicate`** without blocking the original break.)*
+5. Click **`AI Triage`** on `RZP_TXN_999`:
    - In **Guardrailed AI Triage & pgvector RAG Precedents**, inspect:
-     - **Proposed Action**, **Confidence Score**, and **Deterministic Guardrail Verdict** (`PASSED`, `REQUIRES_SENIOR_APPROVAL`, or `BLOCKED_BY_GUARDRAIL` if policy limits are breached).
+     - **Proposed Action** (`BOOK_TO_SUSPENSE` targeting the pre-seeded `SUSPENSE-CLEARING` account), **Confidence Score**, and **Deterministic Guardrail Verdict** (`PASSED`, `REQUIRES_SENIOR_APPROVAL`, or `BLOCKED_BY_GUARDRAIL` if policy limits are breached).
      - **Retrieved `pgvector` RAG Precedents** showing HNSW cosine similarity matches from historical resolved breaks (see [AI Eval Scorecard](AI_EVAL_SCORECARD.md) for benchmark precision).
    - *(Optional)* Click **`Re-run AI Analysis`** to compare output or inspect guardrail violations.
 6. On a break with a non-blocked recommendation, enter a **Maker Rationale** in `#triage-maker-notes` and click **`Submit Proposal to Checker Queue`**.

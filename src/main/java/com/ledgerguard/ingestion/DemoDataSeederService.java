@@ -38,13 +38,15 @@ public class DemoDataSeederService {
     static final String CODE_GATEWAY_FEE_EXPENSE = "DEMO_GATEWAY_FEE_EXPENSE";
     static final String CODE_GST_INPUT_CREDIT = "DEMO_GST_INPUT_CREDIT";
     static final String CODE_MERCHANT_PAYABLE = "DEMO_MERCHANT_PAYABLE";
+    static final String CODE_SUSPENSE_CLEARING = "SUSPENSE-CLEARING";
 
     private static final String SYSTEM_ACTOR = "demo.seeder";
     private static final List<DemoAccountSpec> DEMO_ACCOUNTS = List.of(
             new DemoAccountSpec(CODE_SETTLEMENT_CLEARING, "Demo Settlement Clearing Asset", AccountType.ASSET),
             new DemoAccountSpec(CODE_GATEWAY_FEE_EXPENSE, "Demo Gateway Fee Expense", AccountType.EXPENSE),
             new DemoAccountSpec(CODE_GST_INPUT_CREDIT, "Demo GST Input Credit Asset", AccountType.ASSET),
-            new DemoAccountSpec(CODE_MERCHANT_PAYABLE, "Demo Merchant Payable Liability", AccountType.LIABILITY)
+            new DemoAccountSpec(CODE_MERCHANT_PAYABLE, "Demo Merchant Payable Liability", AccountType.LIABILITY),
+            new DemoAccountSpec(CODE_SUSPENSE_CLEARING, "Unmatched Settlement Suspense Clearing", AccountType.LIABILITY)
     );
     private static final List<DemoPaymentSpec> DEMO_PAYMENTS = List.of(
             new DemoPaymentSpec("demo-seed-rzp-901", "RZP_TXN_901", 10_000L, "Demo Razorpay payment capture RZP_TXN_901"),

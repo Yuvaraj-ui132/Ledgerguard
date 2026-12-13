@@ -8,6 +8,8 @@ import com.ledgerguard.ledger.JournalEntryResponse;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostedJournalResult;
+import com.ledgerguard.ledger.ReversalRequestStatus;
+import com.ledgerguard.ledger.ReversalRequestView;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.CorrelationIdFilter;
@@ -50,7 +52,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -101,6 +106,7 @@ class IngestionRbacAndDevLockCommit66Test {
         UUID journalId = UUID.randomUUID();
 
         String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+        String makerToken = jwtTokenService.issueToken("ops.alice", List.of("OPS_MAKER"), 3600L);
         String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
         String checkerToken = jwtTokenService.issueToken("lead.bob", List.of("OPS_CHECKER"), 3600L);
         String seniorToken = jwtTokenService.issueToken("senior.priya", List.of("SENIOR_CHECKER"), 3600L);
@@ -206,63 +212,73 @@ class IngestionRbacAndDevLockCommit66Test {
         }
         verifyNoInteractions(ledgerFacade);
 
-        // 6. OPS_CHECKER and SENIOR_CHECKER can call /reverse -> 201 Created
-        when(ledgerFacade.reverseJournal(any(UUID.class), anyString(), anyString()))
-                .thenReturn(new JournalEntryResponse(
-                        UUID.randomUUID(), "REV-1", "Reversal", EntryType.REVERSAL,
-                        journalId, "Authorized reversal", Instant.now(), List.of()
-                ));
-
+        // 6. Direct single-call /journals/{id}/reverse is blocked for CHECKER/SENIOR_CHECKER/ADMIN (422) even with spoofed headers
         for (String authorizedToken : List.of(checkerToken, seniorToken)) {
             mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + authorizedToken)
-                            .header("Idempotency-Key", "rev-ok-" + UUID.randomUUID())
+                            .header("Idempotency-Key", "rev-direct-" + UUID.randomUUID())
+                            .header("X-Second-Approver", "senior.priya")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"reason": "Authorized reversal"}
+                                    {"reason": "Attempted bypass", "approvedBy": "senior.priya"}
                                     """))
-                    .andExpect(status().isCreated())
-                    .andExpect(jsonPath("$.entryType").value("REVERSAL"));
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.status").value(422));
         }
 
-        // 7. Reversal second-approver headers & requestedBy/approvedBy separation
-        when(ledgerFacade.reverseJournal(eq(journalId), eq("Adjustment reverse"), anyString(), eq("senior.priya")))
+        // 7. Two-step authenticated reversal request + approval RBAC
+        UUID requestId = UUID.randomUUID();
+        when(ledgerFacade.requestReversal(journalId, "Customer refund"))
+                .thenReturn(new ReversalRequestView(
+                        requestId, journalId, "PAY-OK-1", EntryType.PAYMENT, "INR",
+                        "Customer refund", ReversalRequestStatus.PENDING, "ops.alice", Instant.now(),
+                        null, null, null
+                ));
+        when(ledgerFacade.listReversalRequests(null, 0, 25))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 25), 0));
+        when(ledgerFacade.approveReversal(eq(requestId), anyString()))
                 .thenReturn(new JournalEntryResponse(
                         UUID.randomUUID(), "REV-2", "Reversal", EntryType.REVERSAL,
-                        journalId, "Adjustment reverse", Instant.now(), List.of()
+                        journalId, "Customer refund", Instant.now(), List.of()
                 ));
 
-        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
-                        .header("Idempotency-Key", "rev-hdr-ok-" + UUID.randomUUID())
-                        .header("X-Second-Approver", "senior.priya")
+        // INGESTION cannot create or list reversal requests -> 403
+        mockMvc.perform(post("/api/v1/journals/{id}/reversal-requests", journalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"reason": "Adjustment reverse", "requestedBy": "ops.alice"}
+                                {"reason": "Customer refund"}
+                                """))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/reversal-requests")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken))
+                .andExpect(status().isForbidden());
+
+        // OPS_MAKER can request & list reversal requests -> 201 / 200, but CANNOT approve -> 403
+        mockMvc.perform(post("/api/v1/journals/{id}/reversal-requests", journalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + makerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Customer refund", "requestedBy": "spoofed.user"}
                                 """))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"));
+
+        mockMvc.perform(get("/api/v1/reversal-requests")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + makerToken))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", requestId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + makerToken)
+                        .header("Idempotency-Key", "rev-maker-403"))
+                .andExpect(status().isForbidden());
+
+        // OPS_CHECKER / SENIOR_CHECKER / ADMIN can approve -> 201 Created
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", requestId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + seniorToken)
+                        .header("Idempotency-Key", "rev-app-ok"))
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.entryType").value("REVERSAL"));
-
-        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
-                        .header("Idempotency-Key", "rev-same-req-" + UUID.randomUUID())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"reason": "Adjustment reverse", "requestedBy": "senior.priya", "approvedBy": "senior.priya"}
-                                """))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.status").value(422));
-
-        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
-                        .header("Idempotency-Key", "rev-hdr-mismatch-" + UUID.randomUUID())
-                        .header("X-Second-Approver", "senior.priya")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"reason": "Adjustment reverse", "approvedBy": "admin.dave"}
-                                """))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.status").value(422));
     }
 
     @Test

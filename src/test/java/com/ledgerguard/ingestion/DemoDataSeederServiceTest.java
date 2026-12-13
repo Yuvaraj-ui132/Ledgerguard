@@ -67,7 +67,8 @@ class DemoDataSeederServiceTest {
                 DemoDataSeederService.CODE_SETTLEMENT_CLEARING,
                 DemoDataSeederService.CODE_GATEWAY_FEE_EXPENSE,
                 DemoDataSeederService.CODE_GST_INPUT_CREDIT,
-                DemoDataSeederService.CODE_MERCHANT_PAYABLE
+                DemoDataSeederService.CODE_MERCHANT_PAYABLE,
+                DemoDataSeederService.CODE_SUSPENSE_CLEARING
         );
         assertThat(response.seededPaymentRefs()).containsExactly("RZP_TXN_901", "RZP_TXN_902", "RZP_TXN_903");
         assertThat(response.sampleRazorpayCsv())
@@ -76,7 +77,7 @@ class DemoDataSeederServiceTest {
                 .contains("RZP_TXN_902,24410,590,INR,")
                 .contains("RZP_TXN_999,15000,0,INR,");
 
-        verify(ledgerFacade, times(4)).createAccount(anyString(), anyString(), any(), anyString());
+        verify(ledgerFacade, times(5)).createAccount(anyString(), anyString(), any(), anyString());
         verify(ledgerFacade, times(3)).postJournalEntry(any(PostJournalCommand.class));
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
     }
@@ -91,7 +92,8 @@ class DemoDataSeederServiceTest {
                 account(DemoDataSeederService.CODE_SETTLEMENT_CLEARING, AccountType.ASSET),
                 account(DemoDataSeederService.CODE_GATEWAY_FEE_EXPENSE, AccountType.EXPENSE),
                 account(DemoDataSeederService.CODE_GST_INPUT_CREDIT, AccountType.ASSET),
-                account(DemoDataSeederService.CODE_MERCHANT_PAYABLE, AccountType.LIABILITY)
+                account(DemoDataSeederService.CODE_MERCHANT_PAYABLE, AccountType.LIABILITY),
+                account(DemoDataSeederService.CODE_SUSPENSE_CLEARING, AccountType.LIABILITY)
         ));
         when(keyRepo.existsById(anyString())).thenReturn(true);
 
@@ -99,7 +101,7 @@ class DemoDataSeederServiceTest {
         DemoSeedResponse response = seeder.seedDemoData();
 
         assertThat(response.alreadySeeded()).isTrue();
-        assertThat(response.accounts()).hasSize(4);
+        assertThat(response.accounts()).hasSize(5);
         verify(ledgerFacade, never()).createAccount(anyString(), anyString(), any(), anyString());
         verify(ledgerFacade, never()).postJournalEntry(any(PostJournalCommand.class));
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();

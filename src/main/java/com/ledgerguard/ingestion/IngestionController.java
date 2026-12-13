@@ -8,6 +8,7 @@ import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.ledger.PostJournalCommand;
 import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
+import com.ledgerguard.ledger.ReversalRequestView;
 import com.ledgerguard.shared.AuditHelper;
 import com.ledgerguard.shared.BusinessRuleViolationException;
 import com.ledgerguard.shared.LedgerGuardMetrics;
@@ -15,6 +16,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -28,6 +30,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -82,7 +85,7 @@ class IngestionController {
             }
             throw new BusinessRuleViolationException(
                     "Direct " + request.entryType()
-                            + " posting via /api/v1/journals is blocked; reversals require /api/v1/journals/{id}/reverse and adjustments/fees/settlements require Four-Eyes Maker-Checker /api/v1/approvals");
+                            + " posting via /api/v1/journals is blocked; reversals require two-step /api/v1/journals/{id}/reversal-requests + /api/v1/reversal-requests/{requestId}/approve and adjustments/fees/settlements require Four-Eyes Maker-Checker /api/v1/approvals");
         }
         validatePaymentPostings(request.postings().stream()
                 .map(p -> new PostingAccountSpec(p.accountId(), p.direction()))
@@ -146,6 +149,47 @@ class IngestionController {
         return response;
     }
 
+    @PostMapping("/journals/{journalId}/reversal-requests")
+    ResponseEntity<ReversalRequestView> requestJournalReversal(
+            @PathVariable UUID journalId,
+            @Valid @RequestBody CreateReversalRequest request) {
+        if (!hasAnyRole("ROLE_OPS_MAKER", "ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
+            throw new AccessDeniedException(
+                    "Only OPS_MAKER, OPS_CHECKER, SENIOR_CHECKER, or ADMIN may request journal reversals");
+        }
+        ReversalRequestView created = ledgerFacade.requestReversal(journalId, request.reason());
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    @GetMapping("/reversal-requests")
+    ResponseEntity<Page<ReversalRequestView>> listReversalRequests(
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size) {
+        if (!hasAnyRole("ROLE_OPS_MAKER", "ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_AUDITOR", "ROLE_ADMIN")) {
+            throw new AccessDeniedException("Insufficient permissions to view reversal requests");
+        }
+        return ResponseEntity.ok(ledgerFacade.listReversalRequests(status, page, size));
+    }
+
+    @PostMapping("/reversal-requests/{requestId}/approve")
+    ResponseEntity<JsonNode> approveJournalReversal(
+            @PathVariable UUID requestId,
+            @RequestHeader(value = "Idempotency-Key", required = false) @Size(max = 128) String idempotencyKey) {
+        if (!hasAnyRole("ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
+            throw new AccessDeniedException("Only OPS_CHECKER, SENIOR_CHECKER, or ADMIN may approve journal reversals");
+        }
+        String effectiveKey = (idempotencyKey != null && !idempotencyKey.isBlank())
+                ? idempotencyKey.trim()
+                : "rev-req-" + requestId;
+        Map<String, Object> idempotentPayload = Map.of("requestId", requestId);
+        return idempotentIngestionService.executeIdempotent(
+                effectiveKey,
+                idempotentPayload,
+                () -> ledgerFacade.approveReversal(requestId, effectiveKey)
+        );
+    }
+
     @PostMapping("/journals/{journalId}/reverse")
     ResponseEntity<JsonNode> reverseJournal(
             @PathVariable UUID journalId,
@@ -155,38 +199,9 @@ class IngestionController {
         if (!hasAnyRole("ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
             throw new AccessDeniedException("Only OPS_CHECKER, SENIOR_CHECKER, or ADMIN may reverse journals");
         }
-        String bodyApprover = normalizeOptionalText(request.approvedBy());
-        String headerApprover = normalizeOptionalText(secondApproverHeader);
-        if (bodyApprover != null && headerApprover != null && !bodyApprover.equalsIgnoreCase(headerApprover)) {
-            throw new BusinessRuleViolationException(
-                    "Conflicting second approver between X-Second-Approver header and approvedBy field");
-        }
-        String secondApprover = bodyApprover != null ? bodyApprover : headerApprover;
-        String requestedBy = normalizeOptionalText(request.requestedBy());
-        if (requestedBy != null && secondApprover != null && requestedBy.equalsIgnoreCase(secondApprover)) {
-            throw new BusinessRuleViolationException(
-                    "Reversal requestedBy and approvedBy must be distinct operators");
-        }
-        Map<String, Object> idempotentPayload = new LinkedHashMap<>();
-        idempotentPayload.put("journalId", journalId);
-        idempotentPayload.put("reason", request.reason().trim());
-        if (secondApprover != null) {
-            idempotentPayload.put("secondApprover", secondApprover);
-        }
-        if (requestedBy != null) {
-            idempotentPayload.put("requestedBy", requestedBy);
-        }
-        return idempotentIngestionService.executeIdempotent(
-                idempotencyKey,
-                idempotentPayload,
-                () -> (secondApprover == null && requestedBy == null)
-                        ? ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey)
-                        : ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey, secondApprover)
+        throw new BusinessRuleViolationException(
+                "Direct single-call journal reversal via /api/v1/journals/{id}/reverse is disabled; submit POST /api/v1/journals/{id}/reversal-requests and approve via POST /api/v1/reversal-requests/{requestId}/approve"
         );
-    }
-
-    private static String normalizeOptionalText(String value) {
-        return (value != null && !value.isBlank()) ? value.trim() : null;
     }
 
     private void validatePaymentPostings(List<PostingAccountSpec> postings) {

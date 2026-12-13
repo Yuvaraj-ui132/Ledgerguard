@@ -6,6 +6,8 @@ import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
+import com.ledgerguard.shared.BusinessRuleViolationException;
+import com.ledgerguard.shared.ConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -13,10 +15,13 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -32,6 +37,7 @@ class DuplicateSettlementBookingTest {
     private ReconciliationBreakRepository breakRepository;
     private LedgerFacade ledgerFacade;
     private OutboxPublisher outboxPublisher;
+    private AuditRecorder auditRecorder;
     private ReconciliationEngineService engine;
 
     @BeforeEach
@@ -73,6 +79,8 @@ class DuplicateSettlementBookingTest {
         when(itemRepository.findAllPreviouslyMatchedExternalReferences()).thenReturn(Set.of());
         when(ledgerFacade.findEntriesForReconciliation(eq(EntryType.PAYMENT), any(), any())).thenReturn(List.of());
 
+        auditRecorder = mock(AuditRecorder.class);
+
         engine = new ReconciliationEngineService(
                 batchRepository,
                 itemRepository,
@@ -80,7 +88,7 @@ class DuplicateSettlementBookingTest {
                 new SettlementCsvParser(),
                 ledgerFacade,
                 outboxPublisher,
-                mock(AuditRecorder.class),
+                auditRecorder,
                 new AuditHelper(),
                 new ObjectMapper(),
                 new ReconciliationProperties(),
@@ -130,17 +138,75 @@ class DuplicateSettlementBookingTest {
     }
 
     @Test
-    void detectsSiblingOrMatchedSettlementDuplicatesCaseInsensitively() {
-        UUID currentBreakId = UUID.randomUUID();
+    void detectsOnlyPendingOrResolvedSiblingsAndDoesNotBlockOriginalBreakWhenOpenDuplicateCopyExists() {
+        UUID originalBreakId = UUID.randomUUID();
         when(itemRepository.existsMatchedSettlementForProviderReference("RAZORPAY", "pay-1"))
                 .thenReturn(false);
         when(breakRepository.existsSiblingBreakForProviderReferenceInStatus(
                 eq("RAZORPAY"),
                 eq("pay-1"),
-                anyList(),
-                eq(currentBreakId)))
-                .thenReturn(true);
+                eq(List.of(BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)),
+                eq(originalBreakId)))
+                .thenReturn(false, true);
 
-        assertThat(engine.hasSettledOrPendingDuplicate(currentBreakId, "RAZORPAY", "pay-1")).isTrue();
+        // An OPEN DUPLICATE_SETTLEMENT sibling copy does NOT block the original break from advancing
+        assertThat(engine.hasSettledOrPendingDuplicate(originalBreakId, "RAZORPAY", "pay-1")).isFalse();
+        // A PENDING_APPROVAL or RESOLVED sibling DOES block
+        assertThat(engine.hasSettledOrPendingDuplicate(originalBreakId, "RAZORPAY", "pay-1")).isTrue();
+    }
+
+    @Test
+    void dismissDuplicateTransitionsDuplicateBreakToDismissedAndAuditsAction() {
+        UUID dupBreakId = UUID.randomUUID();
+        UUID batchId = UUID.randomUUID();
+        UUID itemId = UUID.randomUUID();
+        UUID feeBreakId = UUID.randomUUID();
+
+        ReconciliationBreakEntity dupBreak = new ReconciliationBreakEntity(
+                batchId, itemId, null, BreakReason.DUPLICATE_SETTLEMENT, 25_000L, Instant.now());
+        ReflectionTestUtils.setField(dupBreak, "id", dupBreakId);
+
+        ReconciliationBreakEntity nonDupBreak = new ReconciliationBreakEntity(
+                batchId, itemId, UUID.randomUUID(), BreakReason.AMOUNT_MISMATCH_BEYOND_TOLERANCE, -590L, Instant.now());
+        ReflectionTestUtils.setField(nonDupBreak, "id", feeBreakId);
+
+        SettlementItemEntity item = new SettlementItemEntity(
+                batchId, 1, "RZP_DUP_01", 25_000L, 0L, "INR", Instant.now(), "DUP SETTLEMENT");
+        ReflectionTestUtils.setField(item, "id", itemId);
+        SettlementBatchEntity batch = new SettlementBatchEntity(
+                "BATCH-DUP-1", "RAZORPAY_SETTLEMENT", "b".repeat(64), 1, "ops.alice", Instant.now());
+        ReflectionTestUtils.setField(batch, "id", batchId);
+
+        when(breakRepository.findByIdForUpdate(dupBreakId)).thenReturn(Optional.of(dupBreak));
+        when(breakRepository.findByIdForUpdate(feeBreakId)).thenReturn(Optional.of(nonDupBreak));
+        when(breakRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(itemRepository.findById(itemId)).thenReturn(Optional.of(item));
+        when(batchRepository.findById(batchId)).thenReturn(Optional.of(batch));
+
+        // Non-duplicate break cannot be dismissed via dismiss-duplicate
+        assertThatThrownBy(() -> engine.dismissDuplicateBreak(feeBreakId))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("DUPLICATE_SETTLEMENT");
+
+        ReconciliationBreakView dismissed = engine.dismissDuplicateBreak(dupBreakId);
+        assertThat(dismissed.status()).isEqualTo(BreakStatus.DISMISSED);
+        assertThat(dismissed.resolvedAt()).isNotNull();
+
+        ArgumentCaptor<Object> auditCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(auditRecorder).recordEvent(
+                eq("RECONCILIATION_BREAK_DISMISSED"),
+                eq("RECONCILIATION_BREAK"),
+                eq(dupBreakId),
+                auditCaptor.capture());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> auditPayload = (Map<String, Object>) auditCaptor.getValue();
+        assertThat(auditPayload)
+                .containsEntry("newStatus", "DISMISSED")
+                .containsEntry("externalReference", "RZP_DUP_01");
+
+        // Re-dismissing terminal DISMISSED break -> 409 ConflictException
+        assertThatThrownBy(() -> engine.dismissDuplicateBreak(dupBreakId))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("terminal status");
     }
 }

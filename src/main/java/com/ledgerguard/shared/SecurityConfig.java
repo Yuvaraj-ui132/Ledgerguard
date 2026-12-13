@@ -106,8 +106,15 @@ public class SecurityConfig {
                                     "/api/v1/payments"
                             ).hasAnyRole("INGESTION", "ADMIN")
                             .requestMatchers(HttpMethod.POST,
+                                    "/api/v1/journals/*/reversal-requests"
+                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
+                            .requestMatchers(HttpMethod.POST,
+                                    "/api/v1/reversal-requests/*/approve",
                                     "/api/v1/journals/*/reverse"
                             ).hasAnyRole("OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
+                            .requestMatchers(HttpMethod.POST,
+                                    "/api/v1/reconciliation/breaks/*/dismiss-duplicate"
+                            ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
                             .requestMatchers(HttpMethod.POST,
                                     "/api/v1/reconciliation/batches/**",
                                     "/api/v1/triage/breaks/**",
@@ -122,6 +129,8 @@ public class SecurityConfig {
                                     "/api/v1/reconciliation/**"
                             ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "AUDITOR", "ADMIN", "INGESTION")
                             .requestMatchers(HttpMethod.GET,
+                                    "/api/v1/reversal-requests",
+                                    "/api/v1/reversal-requests/**",
                                     "/api/v1/approvals/**",
                                     "/api/v1/audit/**"
                             ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "AUDITOR", "ADMIN")
