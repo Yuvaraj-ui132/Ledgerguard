@@ -484,6 +484,55 @@ class IngestionRbacAndDevLockCommit66Test {
         }
     }
 
+    @Test
+    void rejectsReservedAdjAndRevReferencePrefixesAcrossExternalIngestionEndpoints() throws Exception {
+        String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+        UUID assetId = UUID.randomUUID();
+        UUID liabilityId = UUID.randomUUID();
+
+        for (String reservedRef : List.of("ADJ-123", " adj-999 ", "REV-456", "rev-789")) {
+            mockMvc.perform(post("/api/v1/payments")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                            .header("Idempotency-Key", "reserved-pay-" + UUID.randomUUID())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "referenceId": "%s",
+                                      "sourceAccountId": "%s",
+                                      "clearingAccountId": "%s",
+                                      "amountPaise": 5000,
+                                      "description": "Attempt reserved prefix"
+                                    }
+                                    """.formatted(reservedRef, liabilityId, assetId)))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.status").value(422))
+                    .andExpect(jsonPath("$.detail").value(
+                            "External ingestion referenceId cannot use reserved governance prefix 'ADJ-' or 'REV-'"));
+
+            mockMvc.perform(post("/api/v1/journals")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                            .header("Idempotency-Key", "reserved-jrn-" + UUID.randomUUID())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "referenceId": "%s",
+                                      "description": "Attempt reserved prefix on journals",
+                                      "entryType": "PAYMENT",
+                                      "postings": [
+                                        {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                        {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                      ]
+                                    }
+                                    """.formatted(reservedRef, assetId, liabilityId)))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.status").value(422))
+                    .andExpect(jsonPath("$.detail").value(
+                            "External ingestion referenceId cannot use reserved governance prefix 'ADJ-' or 'REV-'"));
+        }
+
+        verifyNoInteractions(ledgerFacade);
+    }
+
     @Configuration
     @EnableWebMvc
     @Import({

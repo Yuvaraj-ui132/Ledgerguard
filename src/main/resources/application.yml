@@ -89,3 +89,4 @@ ledgerguard:
     fee-buffer-paise: 200
   triage:
     ai-enabled: ${LEDGERGUARD_TRIAGE_AI_ENABLED:false}
+    suspense-account-code: ${LEDGERGUARD_TRIAGE_SUSPENSE_ACCOUNT_CODE:SUSPENSE-CLEARING}

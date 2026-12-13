@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,6 +73,7 @@ class IngestionController {
     ResponseEntity<JsonNode> postJournal(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody CreateJournalRequest request) {
+        validateExternalReferenceId(request.referenceId());
         if (request.entryType() != EntryType.PAYMENT) {
             if (!hasAnyRole("ROLE_ADMIN") && hasAnyRole("ROLE_INGESTION")) {
                 throw new AccessDeniedException(
@@ -113,6 +115,7 @@ class IngestionController {
     ResponseEntity<JsonNode> capturePayment(
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
             @Valid @RequestBody CapturePaymentRequest request) {
+        validateExternalReferenceId(request.referenceId());
         validatePaymentPostings(List.of(
                 new PostingAccountSpec(request.clearingAccountId(), PostingDirection.DEBIT),
                 new PostingAccountSpec(request.sourceAccountId(), PostingDirection.CREDIT)
@@ -171,6 +174,17 @@ class IngestionController {
                 throw new BusinessRuleViolationException(
                         "PAYMENT " + posting.direction() + " posting cannot target " + type + " account " + account.code());
             }
+        }
+    }
+
+    private static void validateExternalReferenceId(String referenceId) {
+        if (referenceId == null) {
+            return;
+        }
+        String normalized = referenceId.trim().toUpperCase(Locale.ROOT);
+        if (normalized.startsWith("ADJ-") || normalized.startsWith("REV-")) {
+            throw new BusinessRuleViolationException(
+                    "External ingestion referenceId cannot use reserved governance prefix 'ADJ-' or 'REV-'");
         }
     }
 

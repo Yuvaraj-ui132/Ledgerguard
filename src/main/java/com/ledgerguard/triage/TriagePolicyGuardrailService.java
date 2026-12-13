@@ -8,8 +8,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -60,9 +62,8 @@ class TriagePolicyGuardrailService {
         UUID creditId = rawOutput.creditAccountId();
 
         if (effectiveAction.requiresJournalPosting()) {
-            Set<UUID> validAccountIds = activeAccounts.stream()
-                    .map(AccountView::id)
-                    .collect(Collectors.toSet());
+            Map<UUID, AccountView> activeById = activeAccounts.stream()
+                    .collect(Collectors.toMap(AccountView::id, Function.identity(), (a, b) -> a));
 
             if (amountPaise <= 0) {
                 violations.add("Adjustment amountPaise must be strictly positive for posting actions");
@@ -71,8 +72,16 @@ class TriagePolicyGuardrailService {
                 violations.add("Both debitAccountId and creditAccountId are required for posting actions");
             } else if (debitId.equals(creditId)) {
                 violations.add("debitAccountId and creditAccountId must be distinct");
-            } else if (!validAccountIds.contains(debitId) || !validAccountIds.contains(creditId)) {
+            } else if (!activeById.containsKey(debitId) || !activeById.containsKey(creditId)) {
                 violations.add("Proposed debit or credit account does not exist in active chart of accounts");
+            } else {
+                String breakCurrency = normalizeCurrency(breakView.currency());
+                AccountView debitAcct = activeById.get(debitId);
+                AccountView creditAcct = activeById.get(creditId);
+                if (!normalizeCurrency(debitAcct.currency()).equals(breakCurrency)
+                        || !normalizeCurrency(creditAcct.currency()).equals(breakCurrency)) {
+                    violations.add("Proposed account currencies must match break currency " + breakCurrency);
+                }
             }
 
             long maxAllowedVariance = Math.abs(breakView.variancePaise());
@@ -119,6 +128,12 @@ class TriagePolicyGuardrailService {
                 status,
                 notes
         );
+    }
+
+    private static String normalizeCurrency(String rawCurrency) {
+        return (rawCurrency == null || rawCurrency.isBlank())
+                ? "INR"
+                : rawCurrency.trim().toUpperCase(Locale.ROOT);
     }
 
     record EvaluationResult(

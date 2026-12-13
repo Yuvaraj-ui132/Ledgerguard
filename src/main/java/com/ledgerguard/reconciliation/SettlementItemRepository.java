@@ -2,6 +2,7 @@ package com.ledgerguard.reconciliation;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
@@ -27,4 +28,20 @@ interface SettlementItemRepository extends JpaRepository<SettlementItemEntity, U
             )
             """)
     Set<String> findAllPreviouslyMatchedExternalReferences();
+
+    @Query("""
+            SELECT COUNT(s) > 0
+            FROM SettlementItemEntity s
+            JOIN SettlementBatchEntity sb ON s.batchId = sb.id
+            WHERE LOWER(TRIM(sb.sourceProvider)) = LOWER(TRIM(:sourceProvider))
+              AND LOWER(TRIM(s.externalReference)) = LOWER(TRIM(:externalReference))
+              AND s.matchStatus IN (
+                  com.ledgerguard.reconciliation.MatchStatus.MATCHED_EXACT,
+                  com.ledgerguard.reconciliation.MatchStatus.MATCHED_FEE_ADJUSTED,
+                  com.ledgerguard.reconciliation.MatchStatus.MATCHED_FUZZY_WINDOW
+              )
+            """)
+    boolean existsMatchedSettlementForProviderReference(
+            @Param("sourceProvider") String sourceProvider,
+            @Param("externalReference") String externalReference);
 }

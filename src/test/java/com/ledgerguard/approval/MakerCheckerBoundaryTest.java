@@ -57,6 +57,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -468,6 +469,76 @@ class MakerCheckerBoundaryTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403))
                 .andExpect(jsonPath("$.correlationId").value("apr-senior-403"));
+    }
+
+    @Test
+    void rejectsDuplicateSettlementBookingAndCrossCurrencyAdjustmentsOnSubmitAndApprove() {
+        UUID approvalId = UUID.randomUUID();
+        UUID proposalId = UUID.randomUUID();
+        UUID breakId = UUID.randomUUID();
+        UUID debitAccountId = UUID.randomUUID();
+        UUID creditAccountId = UUID.randomUUID();
+
+        BreakTriageProposalView proposal = validProposal(proposalId, breakId, debitAccountId, creditAccountId);
+        when(triageFacade.findProposalById(proposalId)).thenReturn(Optional.of(proposal));
+
+        // 1. Duplicate pending/approved approval for same break -> 422 on submitForApproval
+        when(approvalRepository.existsByProposalId(proposalId)).thenReturn(false);
+        when(approvalRepository.existsByBreakIdAndStatusIn(
+                eq(breakId),
+                eq(List.of(ApprovalStatus.PENDING_CHECKER, ApprovalStatus.APPROVED_AND_POSTED))))
+                .thenReturn(true);
+
+        assertThatThrownBy(() -> approvalService.submitForApproval(proposalId, "ops.alice", "Duplicate attempt"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("already pending or approved");
+
+        // 2. Duplicate settlement break (same provider + externalReference already resolved/pending) -> 422 on submitForApproval
+        when(approvalRepository.existsByBreakIdAndStatusIn(eq(breakId), anyList())).thenReturn(false);
+        ReconciliationBreakView usdOpenBreak = new ReconciliationBreakView(
+                breakId, UUID.randomUUID(), UUID.randomUUID(), "STRIPE_US", "STR-USD-01",
+                10_000L, 0L, "USD", Instant.now(), "USD settlement fee",
+                UUID.randomUUID(), BreakReason.AMOUNT_MISMATCH_BEYOND_TOLERANCE, -590L, BreakStatus.AI_TRIAGED,
+                Instant.now(), null);
+        when(reconciliationFacade.findBreakById(breakId)).thenReturn(Optional.of(usdOpenBreak));
+        when(reconciliationFacade.hasSettledOrPendingDuplicate(breakId, "STRIPE_US", "STR-USD-01")).thenReturn(true);
+
+        assertThatThrownBy(() -> approvalService.submitForApproval(proposalId, "ops.alice", "Duplicate provider/ref"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("already resolved, settled, or pending");
+
+        // 3. Cross-currency break (USD break vs INR account) -> 422 on submitForApproval AND decide(APPROVE)
+        when(reconciliationFacade.hasSettledOrPendingDuplicate(breakId, "STRIPE_US", "STR-USD-01")).thenReturn(false);
+        when(ledgerFacade.getAccount(debitAccountId)).thenReturn(new com.ledgerguard.ledger.AccountView(
+                debitAccountId, "EXP-INR", "Fee Expense INR",
+                com.ledgerguard.ledger.AccountType.EXPENSE, "INR", 0L, false, Instant.now()));
+        when(ledgerFacade.getAccount(creditAccountId)).thenReturn(new com.ledgerguard.ledger.AccountView(
+                creditAccountId, "CLR-USD", "Clearing USD",
+                com.ledgerguard.ledger.AccountType.ASSET, "USD", 100_000L, false, Instant.now()));
+
+        assertThatThrownBy(() -> approvalService.submitForApproval(proposalId, "ops.alice", "Wrong currency leg"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Cross-currency adjustment rejected");
+
+        AdjustmentApprovalEntity pending = pendingApproval(approvalId, proposalId, breakId, "ops.alice");
+        when(approvalRepository.findByIdForUpdate(approvalId)).thenReturn(Optional.of(pending));
+        when(approvalRepository.existsOtherByBreakIdAndStatusIn(eq(breakId), eq(approvalId), anyList())).thenReturn(false);
+
+        assertThatThrownBy(() -> approvalService.decide(approvalId, "lead.bob", ApprovalDecision.APPROVE, "Approve anyway"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("Cross-currency adjustment rejected");
+
+        // 4. Duplicate settlement flagged at approval execution time -> 422
+        when(ledgerFacade.getAccount(debitAccountId)).thenReturn(new com.ledgerguard.ledger.AccountView(
+                debitAccountId, "EXP-USD", "Fee Expense USD",
+                com.ledgerguard.ledger.AccountType.EXPENSE, "USD", 0L, false, Instant.now()));
+        when(reconciliationFacade.hasSettledOrPendingDuplicate(breakId, "STRIPE_US", "STR-USD-01")).thenReturn(true);
+
+        assertThatThrownBy(() -> approvalService.decide(approvalId, "lead.bob", ApprovalDecision.APPROVE, "Double book"))
+                .isInstanceOf(BusinessRuleViolationException.class)
+                .hasMessageContaining("already resolved, settled, or pending");
+
+        verify(ledgerFacade, org.mockito.Mockito.never()).postJournalEntry(any());
     }
 
     private BreakTriageProposalView seniorApprovalProposal(

@@ -274,6 +274,25 @@ class ReconciliationEngineService implements ReconciliationFacade {
         breakRepository.save(brk);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasSettledOrPendingDuplicate(UUID currentBreakId, String sourceProvider, String externalReference) {
+        if (sourceProvider == null || sourceProvider.isBlank()
+                || externalReference == null || externalReference.isBlank()) {
+            return false;
+        }
+        if (itemRepository.existsMatchedSettlementForProviderReference(sourceProvider, externalReference)) {
+            return true;
+        }
+        UUID excludeId = currentBreakId != null ? currentBreakId : new UUID(0L, 0L);
+        return breakRepository.existsSiblingBreakForProviderReferenceInStatus(
+                sourceProvider,
+                externalReference,
+                List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED),
+                excludeId
+        );
+    }
+
     private boolean isValidTransition(BreakStatus from, BreakStatus to) {
         return switch (from) {
             case OPEN -> to == BreakStatus.AI_TRIAGED || to == BreakStatus.DISMISSED;
@@ -368,17 +387,22 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
         Set<UUID> claimedJournalIds = new HashSet<>(itemRepository.findAllClaimedJournalEntryIds());
         Set<String> previouslyMatchedRefs = new HashSet<>(itemRepository.findAllPreviouslyMatchedExternalReferences());
+        Set<String> activeOrResolvedProviderRefKeys = new HashSet<>(breakRepository.findProviderReferenceKeysByBreakStatusIn(
+                List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)
+        ));
 
         int exactCount = runPass1ExactMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
         int feeAdjustedCount = runPass2FeeAdjustedMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
         int fuzzyCount = runPass3FuzzyNarrationMatch(items, candidates, claimedJournalIds, previouslyMatchedRefs);
         List<ReconciliationBreakEntity> breaks = classifyResidualBreaks(
                 batch.getId(),
+                normalizedProvider,
                 items,
                 candidates,
                 candidatesByRef,
                 claimedJournalIds,
                 previouslyMatchedRefs,
+                activeOrResolvedProviderRefKeys,
                 now
         );
 
@@ -568,11 +592,13 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
     private List<ReconciliationBreakEntity> classifyResidualBreaks(
             UUID batchId,
+            String sourceProvider,
             List<SettlementItemEntity> items,
             List<JournalEntryView> candidates,
             Map<String, JournalEntryView> candidatesByRef,
             Set<UUID> claimedJournalIds,
             Set<String> matchedRefs,
+            Set<String> activeOrResolvedProviderRefKeys,
             Instant now) {
         List<ReconciliationBreakEntity> breaks = new ArrayList<>();
         Duration maxDelta = Duration.ofHours(properties.getFuzzyWindowHours());
@@ -584,6 +610,8 @@ class ReconciliationEngineService implements ReconciliationFacade {
             item.setMatchStatus(MatchStatus.BREAK);
 
             String normExtRef = normalizeRef(item.getExternalReference());
+            String providerRefKey = normalizeProviderRefKey(sourceProvider, item.getExternalReference());
+            boolean duplicateProviderBreak = !activeOrResolvedProviderRefKeys.add(providerRefKey);
             JournalEntryView candidate = locateAnyCandidate(item, candidates, candidatesByRef);
 
             BreakReason reason;
@@ -593,9 +621,10 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     : item.getSettledAmountPaise();
 
             if (matchedRefs.contains(normExtRef)
+                    || duplicateProviderBreak
                     || (candidate != null && claimedJournalIds.contains(candidate.id()))) {
                 reason = BreakReason.DUPLICATE_SETTLEMENT;
-                item.setMatchNotes("Break: duplicate settlement for already matched reference/entry");
+                item.setMatchNotes("Break: duplicate/already-settled reference for provider or journal entry");
             } else if (candidate != null) {
                 boolean amountAcceptable = item.getSettledAmountPaise() == candidate.totalAmountPaise()
                         || isWithinFeeTolerance(candidate.totalAmountPaise(), item.getSettledAmountPaise());
@@ -686,6 +715,10 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
     private String normalizeRef(String reference) {
         return reference.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private String normalizeProviderRefKey(String sourceProvider, String externalReference) {
+        return sourceProvider.trim().toLowerCase(Locale.ROOT) + "|" + normalizeRef(externalReference);
     }
 
     private void validateItemInput(SettlementBatchItemInput input, int rowNum) {

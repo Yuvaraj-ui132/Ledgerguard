@@ -1,6 +1,7 @@
 package com.ledgerguard.approval;
 
 import com.ledgerguard.audit.AuditRecorder;
+import com.ledgerguard.ledger.AccountView;
 import com.ledgerguard.ledger.EntryType;
 import com.ledgerguard.ledger.LedgerFacade;
 import com.ledgerguard.ledger.PostJournalCommand;
@@ -8,6 +9,7 @@ import com.ledgerguard.ledger.PostedJournalResult;
 import com.ledgerguard.ledger.PostingCommand;
 import com.ledgerguard.ledger.PostingDirection;
 import com.ledgerguard.outbox.OutboxPublisher;
+import com.ledgerguard.reconciliation.BreakReason;
 import com.ledgerguard.reconciliation.BreakStatus;
 import com.ledgerguard.reconciliation.ReconciliationBreakView;
 import com.ledgerguard.reconciliation.ReconciliationFacade;
@@ -109,6 +111,16 @@ class ApprovalService implements ApprovalFacade {
         if (approvalRepository.existsByProposalId(proposalId)) {
             throw new ConflictException("Approval request already exists for proposal " + proposalId);
         }
+        if (approvalRepository.existsByBreakIdAndStatusIn(
+                proposal.breakId(),
+                List.of(ApprovalStatus.PENDING_CHECKER, ApprovalStatus.APPROVED_AND_POSTED))) {
+            throw new BusinessRuleViolationException(
+                    "Approval request already pending or approved for break " + proposal.breakId());
+        }
+
+        ReconciliationBreakView breakView = resolveBreakView(proposal.breakId());
+        validateBreakNotDuplicate(breakView);
+        validateProposalAccountsCurrency(breakView, proposal);
 
         reconciliationFacade.transitionBreakStatus(
                 proposal.breakId(),
@@ -189,11 +201,27 @@ class ApprovalService implements ApprovalFacade {
                 );
             }
 
+            if (approvalRepository.existsOtherByBreakIdAndStatusIn(
+                    approval.getBreakId(),
+                    approval.getId(),
+                    List.of(ApprovalStatus.APPROVED_AND_POSTED))) {
+                throw new BusinessRuleViolationException(
+                        "Adjustment already approved and posted for break " + approval.getBreakId());
+            }
+
+            ReconciliationBreakView preApprovalBreak = resolveBreakView(approval.getBreakId());
+            validateBreakNotDuplicate(preApprovalBreak);
+            validateProposalAccountsCurrency(preApprovalBreak, proposal);
+            String adjustmentCurrency = preApprovalBreak != null
+                    ? normalizeCurrency(preApprovalBreak.currency())
+                    : null;
+
             PostedJournalResult posted = ledgerFacade.postJournalEntry(new PostJournalCommand(
                     "ADJ-" + approval.getBreakId(),
                     "Approved break adjustment (" + proposal.proposedAction() + ") for break "
                             + approval.getBreakId() + " [approvalId=" + approval.getId() + "]",
                     EntryType.ADJUSTMENT,
+                    adjustmentCurrency,
                     normalizedChecker,
                     List.of(
                             new PostingCommand(
@@ -284,6 +312,62 @@ class ApprovalService implements ApprovalFacade {
                 ? approvalRepository.findByStatus(parsedStatus, pageable)
                 : approvalRepository.findAll(pageable);
         return approvalsPage.map(this::toView);
+    }
+
+    private ReconciliationBreakView resolveBreakView(UUID breakId) {
+        return reconciliationFacade.findBreakById(breakId)
+                .orElseGet(() -> reconciliationFacade.getBreak(breakId));
+    }
+
+    private void validateBreakNotDuplicate(ReconciliationBreakView breakView) {
+        if (breakView == null) {
+            return;
+        }
+        if (breakView.breakReason() == BreakReason.DUPLICATE_SETTLEMENT) {
+            throw new BusinessRuleViolationException(
+                    "Duplicate settlement break " + breakView.id() + " cannot be submitted or approved");
+        }
+        if (reconciliationFacade.hasSettledOrPendingDuplicate(
+                breakView.id(),
+                breakView.sourceProvider(),
+                breakView.externalReference())) {
+            throw new BusinessRuleViolationException(
+                    "Settlement reference " + breakView.externalReference()
+                            + " for provider " + breakView.sourceProvider()
+                            + " is already resolved, settled, or pending approval");
+        }
+    }
+
+    private void validateProposalAccountsCurrency(ReconciliationBreakView breakView, BreakTriageProposalView proposal) {
+        if (breakView == null) {
+            return;
+        }
+        String breakCurrency = normalizeCurrency(breakView.currency());
+        validateAccountCurrency(proposal.debitAccountId(), breakCurrency, "debit");
+        validateAccountCurrency(proposal.creditAccountId(), breakCurrency, "credit");
+    }
+
+    private void validateAccountCurrency(UUID accountId, String breakCurrency, String legName) {
+        if (accountId == null) {
+            return;
+        }
+        AccountView account = ledgerFacade.getAccount(accountId);
+        if (account == null) {
+            return;
+        }
+        String accountCurrency = normalizeCurrency(account.currency());
+        if (!accountCurrency.equals(breakCurrency)) {
+            throw new BusinessRuleViolationException(
+                    "Cross-currency adjustment rejected: " + legName + " account " + account.code()
+                            + " currency " + accountCurrency + " does not match break currency " + breakCurrency
+            );
+        }
+    }
+
+    private static String normalizeCurrency(String rawCurrency) {
+        return (rawCurrency == null || rawCurrency.isBlank())
+                ? "INR"
+                : rawCurrency.trim().toUpperCase(Locale.ROOT);
     }
 
     private static ApprovalStatus parseStatus(String rawStatus) {

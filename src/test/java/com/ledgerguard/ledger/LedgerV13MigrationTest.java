@@ -21,15 +21,12 @@ class LedgerV13MigrationTest {
         String v14Sql = Files.readString(Path.of(
                 "src/main/resources/db/migration/V14__add_equity_account_type_and_payment_allowlist.sql"));
 
-        int v13DedupeIdx = v13Sql.indexOf("PARTITION BY LOWER(reference_id)");
-        int v13UniqueIdx = v13Sql.indexOf("CREATE UNIQUE INDEX uq_journal_entries_reference_id_lower");
-        assertThat(v13DedupeIdx).isGreaterThan(0);
-        assertThat(v13UniqueIdx).isGreaterThan(v13DedupeIdx);
+        String dedupeSql = Files.readString(Path.of("scripts/dedupe-case-references.sql"));
 
         assertThat(v13Sql)
                 .doesNotContain("accounts_account_type_check")
-                .contains("ROW_NUMBER() OVER")
-                .contains("LEFT(je.id::text, 8)")
+                .doesNotContain("ROW_NUMBER() OVER")
+                .doesNotContain("DO $$")
                 .contains("CREATE UNIQUE INDEX uq_journal_entries_reference_id_lower")
                 .contains("ON journal_entries (LOWER(reference_id))")
                 .contains("BEFORE UPDATE OR DELETE ON journal_postings")
@@ -40,6 +37,11 @@ class LedgerV13MigrationTest {
                 .contains("NEW.status = 'REVERSED'")
                 .contains("NEW.reference_id IS NOT DISTINCT FROM OLD.reference_id")
                 .contains("NEW.currency IS NOT DISTINCT FROM OLD.currency");
+
+        assertThat(dedupeSql)
+                .contains("PARTITION BY LOWER(reference_id)")
+                .contains("ROW_NUMBER() OVER")
+                .contains("LEFT(je.id::text, 8)");
 
         int dedupeIdx = v14Sql.indexOf("PARTITION BY LOWER(reference_id)");
         int uniqueIdx = v14Sql.indexOf("CREATE UNIQUE INDEX IF NOT EXISTS uq_journal_entries_reference_id_lower");

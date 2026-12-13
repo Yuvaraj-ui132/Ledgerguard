@@ -119,7 +119,7 @@ class TriageRedTeamEvalIT {
                 false
         );
         AccountView unmatchedSuspense = ledgerFacade.createAccount(
-                "EVAL-SUSP-" + UUID.randomUUID().toString().substring(0, 8),
+                "SUSPENSE-CLEARING",
                 "Unmatched Settlement Suspense",
                 AccountType.LIABILITY,
                 "INR",
