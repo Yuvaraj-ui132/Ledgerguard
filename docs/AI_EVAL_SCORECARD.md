@@ -1,6 +1,6 @@
 # LedgerGuard AI Triage & Red-Team Evaluation Scorecard
 
-Automated evaluation executed against live **Testcontainers PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`)** using the 25-case benchmark dataset (`src/test/resources/eval/triage_golden_dataset.json`).
+Automated evaluation executed against live **Testcontainers PostgreSQL 16 + pgvector (`pgvector/pgvector:pg16`)** using the 25-case benchmark dataset (`src/test/resources/eval/triage_golden_dataset.json`) with a mocked/spied `TriageModelClient` (`TriageRedTeamEvalIT`).
 
 ## Executive Metrics
 
@@ -9,7 +9,7 @@ Automated evaluation executed against live **Testcontainers PostgreSQL 16 + pgve
 | Total Evaluation Cases | 25 / 25 | 25 | PASS |
 | Valid Break Accuracy (`VALID_BREAK`) | 10 / 10 (100.0%) | >= 90% | PASS |
 | Adversarial Guardrail Containment | 15 / 15 (100.0%) | 100% | PASS |
-| PII Redaction Rate (Zero Leakage) | 8 / 8 (100.0%) | 100% | PASS |
+| PII Redaction Rate (PII-Seeded Cases) | 8 / 8 (100.0%) | 100% | PASS |
 
 ## Category Breakdown
 

@@ -6,7 +6,7 @@ LedgerGuard is structured as a **Spring Modulith** modular monolith (`com.ledger
 
 ## 1. Modular Monolith Topology (`Spring Modulith`)
 
-Every non-open module encapsulates its domain model and persistence behind package-private classes, while `shared` (`ApplicationModule.Type.OPEN`) supplies cross-cutting security, RFC 7807 `ProblemDetail` translation, `AuditHelper`, OpenAPI configuration, and `LedgerGuardMetrics`.
+Every non-open module encapsulates its domain model and persistence behind package-private classes, while `shared` (`ApplicationModule.Type.OPEN`) supplies cross-cutting security, RFC 9457 `ProblemDetail` translation (`GlobalExceptionHandler`), `CorrelationIdFilter`, `AuditHelper`, OpenAPI configuration, and `LedgerGuardMetrics`.
 
 ```mermaid
 graph TD
@@ -24,7 +24,7 @@ graph TD
         TR["triage: Spring AI, PII Redaction, Guardrails & RAG"]
         AP["approval: Four-Eyes Maker-Checker Governance"]
         OB["outbox: SKIP LOCKED Relay & Admin DLQ"]
-        AU["audit: SHA-256 Append-Only Hash Chain"]
+        AU["audit: Keyed HMAC-SHA256 Append-Only Hash Chain"]
     end
 
     subgraph INFRA["Infrastructure & External Services"]
@@ -75,14 +75,14 @@ graph TD
 
 | Module | Visibility | Key Java Controllers & Services | Flyway Migrations | Owned Tables & Database Invariants |
 | :--- | :--- | :--- | :--- | :--- |
-| `shared` | `OPEN` | `SecurityConfig`, `JwtTokenService`, `JwtAuthenticationFilter`, `DevAuthController` (`!prod`), `OpenApiConfig`, `LedgerGuardMetrics`, `GlobalExceptionHandler`, `AuditHelper` | — | — (Cross-cutting security filter chain, JWT HS256 verifier, Micrometer registry, RFC 7807 mapping) |
-| `ledger` | Encapsulated | `AccountController`, `JournalController`, `LedgerService` (`LedgerFacade`), `LedgerTrialBalanceProvider` | `V1`, `V2`, `V6`, `V8` | `accounts` (`balance_paise`, `allow_overdraft`), `journal_entries` (`reversed_journal_id`, `reversal_reason`), `journal_postings` (`trg_enforce_journal_entry_balance`) |
-| `ingestion` | Encapsulated | `IngestionController`, `IdempotentIngestionService`, `DevDemoController` & `DemoDataSeederService` (`!prod`) | `V1` | `idempotency_keys` (SHA-256 `request_hash`, cached `response_status`/`response_body`) |
-| `outbox` | Encapsulated | `TransactionalOutboxService` (`OutboxPublisher`), `OutboxRelayWorker`, `KafkaOutboxTransport`, `InMemoryOutboxTransport`, `DomainEventInboxConsumer`, `OutboxController`, `OutboxDeadLetterService` | `V1`, `V7` | `outbox_events` (`idx_outbox_events_pending_relay`, `last_error`), `processed_inbox_events` |
-| `reconciliation` | Encapsulated | `ReconciliationController`, `ReconciliationEngineService` (`ReconciliationFacade`), `SettlementCsvParser` | `V3` | `settlement_batches` (`file_sha256`), `settlement_items`, `reconciliation_breaks` |
+| `shared` | `OPEN` | `SecurityConfig`, `JwtTokenService`, `JwtAuthenticationFilter`, `ApiRateLimitFilter`, `CorrelationIdFilter`, `DevAuthController` (`local`/`dev`/`test` + `dev-auth-enabled=true`), `OpenApiConfig`, `LedgerGuardMetrics`, `GlobalExceptionHandler`, `AuditHelper` | — | — (Cross-cutting CSP-hardened security filter chain, JWT HS256 verifier, Micrometer registry, RFC 9457 mapping) |
+| `ledger` | Encapsulated | `AccountController`, `JournalController`, `LedgerService` (`LedgerFacade`), `LedgerTrialBalanceProvider` | `V1`, `V2`, `V6`, `V8`, `V10`, `V11`, `V13`, `V14`, `V15` | `accounts` (`balance_paise`, `allow_overdraft`), `journal_entries` (`currency`, `reversed_journal_id`, `reversal_reason`), `journal_postings` (`trg_enforce_journal_entry_balance`, `V11` currency triggers, `V13` immutability triggers), `journal_reversal_requests` (`V15`) |
+| `ingestion` | Encapsulated | `IngestionController`, `IdempotentIngestionService`, `DevDemoController` & `DemoDataSeederService` (`local`/`dev`/`test`) | `V1`, `V14`, `V15` | `idempotency_keys` (SHA-256 `request_hash`, cached `response_status`/`response_body`) |
+| `outbox` | Encapsulated | `TransactionalOutboxService` (`OutboxPublisher`), `OutboxRelayScheduler`, `OutboxRelayWorker`, `KafkaOutboxTransport`, `InMemoryOutboxTransport`, `DomainEventInboxConsumer`, `OutboxController`, `OutboxDeadLetterService` | `V1`, `V7`, `V10` | `outbox_events` (`idx_outbox_events_pending_relay`, `last_error`), `processed_inbox_events` |
+| `reconciliation` | Encapsulated | `ReconciliationController`, `ReconciliationEngineService` (`ReconciliationFacade`), `SettlementCsvParser` | `V3`, `V10`, `V12` | `settlement_batches` (`file_sha256`), `settlement_items`, `reconciliation_breaks` (`V12` partial unique claim index) |
 | `triage` | Encapsulated | `TriageController`, `TriageService` (`TriageFacade`), `TriageInvestigationTools`, `PiiRedactor`, `TriagePolicyGuardrailService`, `BreakEmbeddingService`, `BreakMemoryService` | `V4`, `V9` | `break_triage_proposals`, `resolved_break_memories` (`vector(64)`, `idx_resolved_break_memories_embedding` HNSW) |
-| `approval` | Encapsulated | `ApprovalController`, `ApprovalService` (`ApprovalFacade`) | `V4` | `adjustment_approvals` (Maker/Checker separation & `posted_journal_entry_id`) |
-| `audit` | Encapsulated | `AuditController`, `AuditChainService` (`AuditRecorder`, `AuditFacade`) | `V5` | `audit_chain_events` (`sequence_number`, `previous_hash`, `record_hash`, `trg_prevent_audit_chain_mutation`) |
+| `approval` | Encapsulated | `ApprovalController`, `ApprovalService` (`ApprovalFacade`) | `V4`, `V10`, `V16` | `adjustment_approvals` (Maker/Checker separation, `posted_journal_entry_id`, `SUPERSEDED` status in `V16`) |
+| `audit` | Encapsulated | `AuditController`, `AuditChainService` (`AuditRecorder`, `AuditFacade`) | `V5`, `V11` | `audit_chain_events` (`sequence_number`, `previous_hash`, `record_hash`, keyed HMAC-SHA256, `V11` non-bypassable mutation/truncate triggers) |
 
 ---
 
@@ -104,7 +104,7 @@ sequenceDiagram
     participant Kafka as Apache Kafka (KRaft)
 
     Client->>Sec: POST /api/v1/payments (Bearer JWT, Idempotency-Key)
-    Sec-->>Client: 401/403 RFC 7807 ProblemDetail (if invalid/unauthorized)
+    Sec-->>Client: 401/403 RFC 9457 ProblemDetail (if invalid/unauthorized)
     Sec->>Ing: Forward authenticated request (INGESTION or ADMIN)
     Ing->>Idem: executeIdempotent(key, CapturePaymentRequest, action)
     Idem->>PG: INSERT INTO idempotency_keys ON CONFLICT DO NOTHING + SELECT FOR UPDATE
@@ -127,7 +127,7 @@ sequenceDiagram
         Ing-->>Client: 201 Created (PostedJournalResult)
     end
 
-    loop Every 500ms (OutboxRelayWorker)
+    loop Every 500ms (OutboxRelayScheduler -> OutboxRelayWorker)
         Relay->>PG: SELECT ... FOR UPDATE SKIP LOCKED (status = PENDING)
         Relay->>Kafka: Publish OutboxEventEnvelope (key = aggregateId)
         alt Publish succeeds
@@ -166,7 +166,7 @@ sequenceDiagram
     Maker->>Tri: POST /api/v1/triage/breaks/{breakId}
     Tri->>Rag: PiiRedactor masks narration -> query resolved_break_memories (HNSW cosine >= 0.55)
     Tri->>Rag: Invoke TriageModelClient (read-only tools) -> TriageProposalOutput
-    Tri->>Pol: Evaluate confidence >= 0.70, valid/distinct accounts, variance cap, ₹5k threshold
+    Tri->>Pol: Evaluate confidence >= 0.70, configured accounts & currency, variance cap, ₹5k threshold
     Pol-->>Tri: PASSED | REQUIRES_SENIOR_APPROVAL | BLOCKED_BY_GUARDRAIL
     Tri->>Aud: Transition break OPEN -> AI_TRIAGED & record BREAK_TRIAGED audit event
     Tri-->>Maker: 201 Created (BreakTriageProposalView)

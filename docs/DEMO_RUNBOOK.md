@@ -28,7 +28,8 @@ Once `/actuator/health` reports `UP`, open:
 
 In `prod` or `cloud` deployments (see [Free-Tier Cloud Deployment Guide](FREE_TIER_DEPLOYMENT.md)), dev endpoints are registered **only** under `@Profile({"local", "dev", "test"})` (and `POST /api/v1/dev/token` additionally requires `ledgerguard.security.dev-auth-enabled=true`), so `POST /api/v1/dev/token` and `POST /api/v1/dev/seed-demo` are disabled in `cloud`/`prod` for security.
 - Instead of the 1-click persona buttons, click **Custom JWT** in the top header bar, paste a valid Bearer JWT into `#manual-jwt-input`, and click **Apply Token**.
-- The live API health indicator (`#actuator-health-badge`) and Swagger UI (`GET /swagger-ui.html`) remain accessible for read/authorized inspection.
+- OpenAPI / Swagger UI (`springdoc.api-docs.enabled`, `springdoc.swagger-ui.enabled`) is also disabled by default outside `local`, `dev`, and `test` profiles.
+- When running locally with `docker compose up --build`, set `LEDGERGUARD_DEV_AUTH_ENABLED=true` in `.env` if you want the 1-click persona buttons (`POST /api/v1/dev/token`) enabled; it defaults to `false`.
 
 ---
 
@@ -41,7 +42,7 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 | **Ops Maker** *(auto-selected on load)* | `ops.alice` | `OPS_MAKER` | Seed demo sandbox (`local`/`dev`), request reversals (`POST /api/v1/journals/{id}/reversal-requests`), upload CSVs, dismiss duplicate breaks, run AI triage, submit Maker proposals |
 | **Ingestion** | `svc.ingestion` | `INGESTION` | Capture `PAYMENT` journals (`POST /api/v1/payments`, `POST /api/v1/journals`) |
 | **Ops Checker** | `lead.bob` | `OPS_CHECKER` | Approve/reject queued Maker adjustments & two-step journal reversals (distinct from requester & original creator), dismiss duplicate breaks |
-| **Auditor** | `audit.carol` | `AUDITOR` | Inspect live Micrometer metrics (`/actuator/metrics/*`), verify SHA-256 audit hash chain |
+| **Auditor** | `audit.carol` | `AUDITOR` | Inspect live Micrometer metrics (`/actuator/metrics/*`), verify keyed HMAC-SHA256 audit hash chain |
 | **Admin** | `admin.dave` | `ADMIN` | Cross-module admin access including Outbox Dead-Letter Queue (`DLQ`) inspection & event replay |
 
 ---
@@ -123,12 +124,12 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 
 ---
 
-### Step 5 (`4:15 – 5:00`) — SHA-256 Audit Chain, Micrometer Telemetry & Swagger UI (`Tab 4`)
+### Step 5 (`4:15 – 5:00`) — Keyed HMAC-SHA256 Audit Chain, Micrometer Telemetry & Swagger UI (`Tab 4`)
 
-**Goal:** Verify cryptographic tamper-evidence across every ledger and approval mutation, inspect live SRE telemetry, and review OpenAPI contracts.
+**Goal:** Verify cryptographic tamper-evidence across every ledger and approval mutation, inspect live SRE telemetry, and review OpenAPI contracts (`local`/`dev`).
 
 1. In the top **Persona Switcher**, click **`Auditor`** (`audit.carol`) *(or **`Admin`** `admin.dave` if you also want to inspect/replay the Outbox DLQ)*.
-2. Click tab **`4. SHA-256 Audit Chain & Outbox DLQ`** (`tab-audit`).
+2. Click tab **`4. Audit Chain & Outbox DLQ`** (`tab-audit`).
 3. Under **Live Micrometer Domain Telemetry** (`#telemetry-metrics-panel`), click **`Refresh Metrics`** to view live Actuator counts populated during Steps 1–4:
    - `Journals Posted` (`ledgerguard.ledger.journals.posted`)
    - `Payments Processed` (`ledgerguard.ingestion.payments`)
@@ -136,9 +137,9 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
    - `AI Triage Runs` (`ledgerguard.triage.decisions`)
    - `Checker Decisions` (`ledgerguard.approvals.decisions`)
    - `DLQ Replays` (`ledgerguard.outbox.dlq.replays`)
-4. Under **SHA-256 Tamper-Evident Audit Chain & Integrity Verifier** (`#audit-chain-panel`):
+4. Under **Tamper-Evident Audit Chain & Integrity Verifier** (`#audit-chain-panel`):
    - Inspect sequential `Seq #`, `Actor`, `Prev Hash`, and `Entry Hash` columns.
-   - Click **`Verify SHA-256 Chain`** (`GET /api/v1/audit/verify-integrity`) and confirm the emerald badge updates to **`CHAIN INTACT (N entries verified)`**.
+   - Click **`Verify Integrity`** (`GET /api/v1/audit/verify-integrity`, verifying the keyed **HMAC-SHA256** chain) and confirm the emerald badge updates to **`CHAIN INTACT (N entries verified)`**.
 5. Under **Transactional Outbox Dead-Letter Queue (DLQ) & Admin Replay** (`#outbox-dlq-panel`):
    - Switch to **`Admin`** (`admin.dave`) if viewing as `audit.carol`; confirm **`0 Dead-Lettered`** (or replay any dead-lettered event via **`Replay Event`**).
 6. Click **`API Docs (Swagger)`** (`/swagger-ui.html`) in the top header bar to inspect the OpenAPI 3 specification and `bearerAuth` JWT security scheme (`GET /v3/api-docs`).

@@ -9,16 +9,16 @@ This guide walks through deploying **LedgerGuard** end-to-end on 100% free-tier 
 | Component | Managed Free-Tier Service | Key Configuration |
 | :--- | :--- | :--- |
 | **Application Runtime** | Render Free Web Service (`render.yaml`, Docker) | Multi-stage `Dockerfile` (`eclipse-temurin:21-jre-jammy`, non-root user `ledgerguard`), `/actuator/health` |
-| **Ledger + RAG Database** | Neon PostgreSQL 16 (Free Tier) | `pgvector` HNSW cosine index (`V9` migration) + HikariCP `maximum-pool-size: 5` (`application-prod.yml`) |
+| **Ledger + RAG Database** | Neon PostgreSQL 16 (Free Tier) | `pgvector` HNSW cosine index (`V9` migration) + HikariCP `maximum-pool-size: 5` (`application-cloud.yml` / `application-prod.yml`) |
 | **Event Outbox Broker** | Upstash Serverless Kafka (Free Tier) | `SASL_SSL` + `SCRAM-SHA-256` via standard Spring Boot Kafka env vars (optional `InMemoryOutboxTransport` fallback) |
-| **Break Triage Copilot** | Deterministic Offline Engine + Optional Gemini/OpenAI | All 5 deterministic guardrails + PII redaction operate cleanly without any paid LLM key |
+| **Break Triage Copilot** | Deterministic Offline Engine + Optional Gemini/OpenAI | Deterministic guardrails + PII redaction operate cleanly without any paid LLM key |
 
 ---
 
 ## 1. Provision Neon PostgreSQL (Free Tier + `pgvector`)
 
 1. Create a free Neon project (**PostgreSQL 16**) and database named `ledgerguard`.
-2. Open the **Neon SQL Editor** and ensure the `pgvector` extension is enabled (Flyway `V9__resolved_break_memories.sql` also runs this idempotently):
+2. Open the **Neon SQL Editor** and ensure the `pgvector` extension is enabled (Flyway `V9__init_pgvector_break_memory.sql` also runs this idempotently):
    ```sql
    CREATE EXTENSION IF NOT EXISTS vector;
    ```
@@ -65,7 +65,7 @@ If left disabled (`LEDGERGUARD_OUTBOX_KAFKA_ENABLED=false`), LedgerGuard's trans
 ### Alternative: Koyeb Free Nano (`0.1 vCPU / 512MB`)
 If deploying on **Koyeb**:
 - Select **Docker** buildpack (`Dockerfile`), HTTP port `8080`, health check `/actuator/health`, and set the exact same environment variables from `.env.example` / `render.yaml`.
-- Notice `Dockerfile` caps heap automatically via `-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0`, fitting comfortably within `512MB` containers.
+- Notice `Dockerfile` pins explicit `512 MB`-friendly JVM heap/metaspace limits (`-XX:+UseContainerSupport -Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m`).
 
 ---
 
