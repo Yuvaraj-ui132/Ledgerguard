@@ -661,6 +661,78 @@ class IngestionRbacAndDevLockCommit66Test {
         verifyNoInteractions(ledgerFacade);
     }
 
+    @Test
+    void rejectsJournalPostingsOver100AndDescriptionsOver2000AcrossIngestionEndpoints() throws Exception {
+        String ingestionToken = jwtTokenService.issueToken("svc.ingestion", List.of("INGESTION"), 3600L);
+        UUID assetId = UUID.randomUUID();
+        UUID liabilityId = UUID.randomUUID();
+        String longDescription = "x".repeat(2_001);
+
+        mockMvc.perform(post("/api/v1/payments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "limit-pay-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "PAY-DESC-LIMIT",
+                                  "sourceAccountId": "%s",
+                                  "clearingAccountId": "%s",
+                                  "amountPaise": 5000,
+                                  "description": "%s"
+                                }
+                                """.formatted(liabilityId, assetId, longDescription)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "limit-jrn-desc-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "JRN-DESC-LIMIT",
+                                  "description": "%s",
+                                  "entryType": "PAYMENT",
+                                  "postings": [
+                                    {"accountId": "%s", "direction": "DEBIT", "amountPaise": 5000},
+                                    {"accountId": "%s", "direction": "CREDIT", "amountPaise": 5000}
+                                  ]
+                                }
+                                """.formatted(longDescription, assetId, liabilityId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        StringBuilder postingsJson = new StringBuilder("[");
+        for (int i = 0; i < 101; i++) {
+            if (i > 0) {
+                postingsJson.append(',');
+            }
+            String direction = i < 100 ? "DEBIT" : "CREDIT";
+            long amount = i < 100 ? 10L : 1_000L;
+            postingsJson.append("""
+                    {"accountId":"%s","direction":"%s","amountPaise":%d}
+                    """.formatted(UUID.randomUUID(), direction, amount));
+        }
+        postingsJson.append(']');
+
+        mockMvc.perform(post("/api/v1/journals")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken)
+                        .header("Idempotency-Key", "limit-jrn-post-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "referenceId": "JRN-POST-LIMIT",
+                                  "description": "Over postings limit",
+                                  "entryType": "PAYMENT",
+                                  "postings": %s
+                                }
+                                """.formatted(postingsJson)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        verifyNoInteractions(ledgerFacade);
+    }
+
     @Configuration
     @EnableWebMvc
     @Import({

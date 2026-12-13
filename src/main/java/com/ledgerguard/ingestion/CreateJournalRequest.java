@@ -14,10 +14,10 @@ import java.util.UUID;
 
 record CreateJournalRequest(
         @NotBlank @Size(max = 128) String referenceId,
-        @NotBlank String description,
+        @NotBlank @Size(max = 2000) String description,
         @NotNull EntryType entryType,
         @Size(min = 3, max = 3) String currency,
-        @NotEmpty @Valid List<PostingRequest> postings
+        @NotEmpty @Size(max = 100) @Valid List<PostingRequest> postings
 ) {
     CreateJournalRequest(
             String referenceId,

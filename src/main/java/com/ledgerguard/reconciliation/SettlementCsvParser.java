@@ -17,6 +17,7 @@ import java.util.Set;
 class SettlementCsvParser {
 
     static final int MAX_BATCH_ROWS = 5_000;
+    static final int MAX_NARRATION_LENGTH = 2_000;
 
     private static final List<String> REQUIRED_HEADERS = List.of(
             "external_reference",
@@ -85,6 +86,10 @@ class SettlementCsvParser {
             }
             Instant settledAt = parseInstant(cols.get(headerIndex.get("settled_at")), rowNum);
             String rawNarration = requireSafeNonBlank(cols.get(headerIndex.get("raw_narration")), "raw_narration", rowNum);
+            if (rawNarration.length() > MAX_NARRATION_LENGTH) {
+                throw new IllegalArgumentException(
+                        "CSV row " + rowNum + " raw_narration exceeds maximum length (" + MAX_NARRATION_LENGTH + ")");
+            }
 
             items.add(new SettlementBatchItemInput(
                     externalRef,

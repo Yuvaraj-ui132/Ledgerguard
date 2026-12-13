@@ -44,6 +44,8 @@ import java.util.stream.Collectors;
 class LedgerService implements LedgerFacade {
 
     static final long DEFAULT_SENIOR_APPROVAL_THRESHOLD_PAISE = 500_000L;
+    static final int MAX_POSTINGS = 100;
+    static final int MAX_DESCRIPTION_LENGTH = 2_000;
 
     private final AccountRepository accountRepository;
     private final JournalEntryRepository journalEntryRepository;
@@ -685,11 +687,19 @@ class LedgerService implements LedgerFacade {
         if (command.description() == null || command.description().isBlank()) {
             throw new IllegalArgumentException("description must not be blank");
         }
+        if (command.description().length() > MAX_DESCRIPTION_LENGTH) {
+            throw new IllegalArgumentException(
+                    "description must not exceed " + MAX_DESCRIPTION_LENGTH + " characters");
+        }
         if (command.entryType() == null) {
             throw new IllegalArgumentException("entryType must not be null");
         }
         if (command.postings() == null || command.postings().size() < 2) {
             throw new IllegalArgumentException("Journal entry must contain at least 2 postings");
+        }
+        if (command.postings().size() > MAX_POSTINGS) {
+            throw new IllegalArgumentException(
+                    "Journal entry cannot exceed " + MAX_POSTINGS + " postings");
         }
 
         String expectedCurrency = normalizeOptionalCurrency(command.currency());

@@ -151,6 +151,45 @@ class ReconciliationHardeningCommit67Test {
     }
 
     @Test
+    void jsonBatchRejectsNarrationExceeding2000Characters() throws Exception {
+        Instant now = Instant.parse("2026-12-01T10:00:00Z");
+        String longNarration = "N".repeat(2_001);
+
+        assertThatThrownBy(() -> engine.processJsonBatch(
+                "BATCH-NARR-LIMIT",
+                "RAZORPAY",
+                null,
+                List.of(new SettlementBatchItemInput("PAY-NAR-1", 10_000L, 0L, "INR", now, longNarration)),
+                "ops.alice"
+        ))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("2000");
+
+        verifyNoInteractions(batchRepository, auditRecorder);
+
+        mockMvc.perform(post("/api/v1/reconciliation/batches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "batchReference": "BATCH-JSON-NARR-2001",
+                                  "sourceProvider": "RAZORPAY",
+                                  "items": [
+                                    {
+                                      "externalReference": "PAY-NAR-1",
+                                      "settledAmountPaise": 10000,
+                                      "reportedFeePaise": 0,
+                                      "currency": "INR",
+                                      "settledAt": "2026-12-01T10:00:00Z",
+                                      "rawNarration": "%s"
+                                    }
+                                  ]
+                                }
+                                """.formatted(longNarration)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
     void processingSettlementBatchRecordsReconciliationBatchUploadedAuditEvent() {
         Instant now = Instant.parse("2026-12-01T10:00:00Z");
         when(ledgerFacade.findEntriesForReconciliation(any(), any(), any())).thenReturn(List.of());

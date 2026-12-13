@@ -264,6 +264,40 @@ class LedgerCurrencyBoundaryTest {
         verifyNoInteractions(journalPostingRepository, outboxPublisher, auditRecorder);
     }
 
+    @Test
+    void rejectsJournalExceeding100PostingsAndDescriptionExceeding2000Chars() {
+        List<PostingCommand> tooManyPostings = new java.util.ArrayList<>(101);
+        for (int i = 0; i < 100; i++) {
+            tooManyPostings.add(new PostingCommand(UUID.randomUUID(), PostingDirection.DEBIT, 10L));
+        }
+        tooManyPostings.add(new PostingCommand(UUID.randomUUID(), PostingDirection.CREDIT, 1_000L));
+
+        assertThatThrownBy(() -> ledgerService.postJournalEntry(new PostJournalCommand(
+                "PAY-OVER-POSTINGS",
+                "Too many postings",
+                EntryType.PAYMENT,
+                "svc.ingestion",
+                tooManyPostings
+        )))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("100");
+
+        assertThatThrownBy(() -> ledgerService.postJournalEntry(new PostJournalCommand(
+                "PAY-OVER-DESC",
+                "d".repeat(2_001),
+                EntryType.PAYMENT,
+                "svc.ingestion",
+                List.of(
+                        new PostingCommand(UUID.randomUUID(), PostingDirection.DEBIT, 1_000L),
+                        new PostingCommand(UUID.randomUUID(), PostingDirection.CREDIT, 1_000L)
+                )
+        )))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("2000");
+
+        verifyNoInteractions(accountRepository, journalPostingRepository, outboxPublisher, auditRecorder);
+    }
+
     private AccountEntity account(String code, AccountType type, String currency) {
         AccountEntity entity = new AccountEntity(code, code, type, currency, false, Instant.now());
         ReflectionTestUtils.setField(entity, "id", UUID.randomUUID());

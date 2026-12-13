@@ -12,6 +12,6 @@ record CapturePaymentRequest(
         @NotNull UUID sourceAccountId,
         @NotNull UUID clearingAccountId,
         @NotNull @Positive Long amountPaise,
-        @NotBlank String description
+        @NotBlank @Size(max = 2000) String description
 ) {
 }
