@@ -81,7 +81,7 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 5. **Authenticated Two-Step Contra-Entry Reversal:**
    - Switch to **`Ops Maker`** (`ops.alice`), locate `RZP_TXN_LIVE_01` in **Recent Double-Entry Journals & Immutable Contra-Entry Reversal**, click **`Request Reversal`**, enter a reason, and click **`Submit Reversal Request`** (`POST /api/v1/journals/{id}/reversal-requests`).
    - Observe the new `PENDING` entry in **Pending & Recent Reversal Requests** (`requestedBy = ops.alice`).
-   - Switch to **`Ops Checker`** (`lead.bob`) — or **`Admin`** (`admin.dave`) — and click **`Approve Reversal`** (`POST /api/v1/reversal-requests/{requestId}/approve`). Observe the original journal marked `REVERSED`, a new `REVERSAL` contra-entry row appended (never `DELETE`/`UPDATE`), and the Trial Balance returning to `₹850.00 = ₹850.00 • BALANCED`.
+   - Switch to **`Ops Checker`** (`lead.bob`) — or **`Admin`** (`admin.dave`) — and click **`Approve Reversal`** (`POST /api/v1/reversal-requests/{requestId}/approve`) *(or click **`Reject`** via `POST /api/v1/reversal-requests/{requestId}/reject` to cancel a pending request without mutating the ledger)*. Observe the original journal marked `REVERSED`, a new `REVERSAL` contra-entry row appended (never `DELETE`/`UPDATE`), and the Trial Balance returning to `₹850.00 = ₹850.00 • BALANCED`.
 
 ---
 
@@ -101,7 +101,7 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
    - Observe the **`MISSING_INTERNAL_ENTRY`** break generated for `RZP_TXN_999` with exact integer paise variance (`+15000` paise). *(Any `DUPLICATE_SETTLEMENT` copy created by re-uploading an unsettled reference can also be cleared via **`Dismiss Duplicate`** without blocking the original break.)*
 5. Click **`AI Triage`** on `RZP_TXN_999`:
    - In **Guardrailed AI Triage & pgvector RAG Precedents**, inspect:
-     - **Proposed Action** (`BOOK_TO_SUSPENSE` targeting the pre-seeded `SUSPENSE-CLEARING` account), **Confidence Score**, and **Deterministic Guardrail Verdict** (`PASSED`, `REQUIRES_SENIOR_APPROVAL`, or `BLOCKED_BY_GUARDRAIL` if policy limits are breached).
+     - **Proposed Action** (`POST_UNMATCHED_SETTLEMENT_CREDIT` routing from `DEMO_SETTLEMENT_CLEARING` to `SUSPENSE-CLEARING`), **Confidence Score**, and **Deterministic Guardrail Verdict** (`PASSED`, `REQUIRES_SENIOR_APPROVAL`, or `BLOCKED_BY_GUARDRAIL` if policy limits are breached).
      - **Retrieved `pgvector` RAG Precedents** showing HNSW cosine similarity matches from historical resolved breaks (see [AI Eval Scorecard](AI_EVAL_SCORECARD.md) for benchmark precision).
    - *(Optional)* Click **`Re-run AI Analysis`** to compare output or inspect guardrail violations.
 6. On a break with a non-blocked recommendation, enter a **Maker Rationale** in `#triage-maker-notes` and click **`Submit Proposal to Checker Queue`**.

@@ -36,6 +36,12 @@ class SecurityHardeningCommit68WebTest {
 
         assertThat(INLINE_EVENT_HANDLER_PATTERN.matcher(indexHtml).find()).isFalse();
         assertThat(INLINE_EVENT_HANDLER_PATTERN.matcher(consoleJs).find()).isFalse();
+        assertThat(consoleJs).contains("case 'reject-reversal':");
+
+        String demoRunbook = Files.readString(Path.of("docs/DEMO_RUNBOOK.md"));
+        assertThat(demoRunbook)
+                .contains("POST_UNMATCHED_SETTLEMENT_CREDIT")
+                .doesNotContain("BOOK_TO_SUSPENSE");
 
         new WebApplicationContextRunner()
                 .withUserConfiguration(CspAndDevAuthTestConfig.class)

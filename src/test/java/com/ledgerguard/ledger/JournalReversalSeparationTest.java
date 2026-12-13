@@ -189,4 +189,66 @@ class JournalReversalSeparationTest {
                 .containsEntry("requestedBy", "ops.alice")
                 .containsEntry("approvedBy", "senior.priya");
     }
+
+    @Test
+    void rejectReversalTransitionsPendingToRejectedAuditsEventAndPreventsDuplicateRejection() {
+        UUID originalId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
+        JournalEntryEntity originalEntry = new JournalEntryEntity(
+                "PAY-REJ-1",
+                "Payment entry",
+                EntryType.PAYMENT,
+                "INR",
+                JournalStatus.POSTED,
+                null,
+                null,
+                "svc.ingestion",
+                Instant.now()
+        );
+        ReflectionTestUtils.setField(originalEntry, "id", originalId);
+
+        JournalReversalRequestEntity pendingReq = new JournalReversalRequestEntity(
+                originalId,
+                "Erroneous duplicate request",
+                ReversalRequestStatus.PENDING,
+                "admin.dave",
+                Instant.now()
+        );
+        ReflectionTestUtils.setField(pendingReq, "id", requestId);
+
+        when(reversalRequestRepository.findByIdForUpdate(requestId)).thenReturn(Optional.of(pendingReq));
+        when(reversalRequestRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(journalEntryRepository.findById(originalId)).thenReturn(Optional.of(originalEntry));
+
+        // Original requester (who is an authorized checker/admin) may cancel/reject their own erroneous PENDING request
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "admin.dave",
+                "N/A",
+                List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+        ));
+
+        ReversalRequestView rejected = ledgerService.rejectReversal(requestId, "Submitted on wrong journal");
+        assertThat(rejected.status()).isEqualTo(ReversalRequestStatus.REJECTED);
+        assertThat(rejected.approvedBy()).isEqualTo("admin.dave");
+        assertThat(rejected.approvedAt()).isNotNull();
+
+        ArgumentCaptor<Object> auditCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(auditRecorder).recordEvent(
+                eq("JOURNAL_REVERSAL_REJECTED"),
+                eq("JOURNAL_REVERSAL_REQUEST"),
+                eq(requestId),
+                auditCaptor.capture()
+        );
+        @SuppressWarnings("unchecked")
+        Map<String, Object> auditPayload = (Map<String, Object>) auditCaptor.getValue();
+        assertThat(auditPayload)
+                .containsEntry("rejectedBy", "admin.dave")
+                .containsEntry("rejectionReason", "Submitted on wrong journal")
+                .containsEntry("status", "REJECTED");
+
+        // Re-rejecting terminal request -> 409 ConflictException
+        assertThatThrownBy(() -> ledgerService.rejectReversal(requestId, "Duplicate reject"))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("terminal status");
+    }
 }

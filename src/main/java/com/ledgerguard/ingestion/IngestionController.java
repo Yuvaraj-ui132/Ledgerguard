@@ -190,6 +190,17 @@ class IngestionController {
         );
     }
 
+    @PostMapping("/reversal-requests/{requestId}/reject")
+    ResponseEntity<ReversalRequestView> rejectJournalReversal(
+            @PathVariable UUID requestId,
+            @Valid @RequestBody(required = false) RejectReversalRequest request) {
+        if (!hasAnyRole("ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
+            throw new AccessDeniedException("Only OPS_CHECKER, SENIOR_CHECKER, or ADMIN may reject journal reversals");
+        }
+        String reason = request != null ? request.reason() : null;
+        return ResponseEntity.ok(ledgerFacade.rejectReversal(requestId, reason));
+    }
+
     @PostMapping("/journals/{journalId}/reverse")
     ResponseEntity<JsonNode> reverseJournal(
             @PathVariable UUID journalId,

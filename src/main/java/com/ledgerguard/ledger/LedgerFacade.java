@@ -38,6 +38,8 @@ public interface LedgerFacade {
 
     JournalEntryResponse approveReversal(UUID requestId, String idempotencyKey);
 
+    ReversalRequestView rejectReversal(UUID requestId, String reason);
+
     Page<ReversalRequestView> listReversalRequests(String status, int page, int size);
 
     List<JournalEntryView> findEntriesForReconciliation(EntryType entryType, Instant fromInclusive, Instant toInclusive);

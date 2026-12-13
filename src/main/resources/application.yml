@@ -89,4 +89,6 @@ ledgerguard:
     fee-buffer-paise: 200
   triage:
     ai-enabled: ${LEDGERGUARD_TRIAGE_AI_ENABLED:false}
+    clearing-account-code: ${LEDGERGUARD_TRIAGE_CLEARING_ACCOUNT_CODE:DEMO_SETTLEMENT_CLEARING}
+    fee-account-code: ${LEDGERGUARD_TRIAGE_FEE_ACCOUNT_CODE:DEMO_GATEWAY_FEE_EXPENSE}
     suspense-account-code: ${LEDGERGUARD_TRIAGE_SUSPENSE_ACCOUNT_CODE:SUSPENSE-CLEARING}

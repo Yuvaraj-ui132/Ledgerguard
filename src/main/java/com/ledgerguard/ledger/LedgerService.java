@@ -438,6 +438,51 @@ class LedgerService implements LedgerFacade {
     }
 
     @Override
+    @Transactional
+    public ReversalRequestView rejectReversal(UUID requestId, String reason) {
+        if (reversalRequestRepository == null) {
+            throw new IllegalStateException("JournalReversalRequestRepository is not configured");
+        }
+        if (requestId == null) {
+            throw new IllegalArgumentException("requestId must not be null");
+        }
+
+        JournalReversalRequestEntity reversalRequest = reversalRequestRepository.findByIdForUpdate(requestId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reversal request not found: " + requestId));
+
+        if (reversalRequest.getStatus() != ReversalRequestStatus.PENDING) {
+            throw new ConflictException(
+                    "Reversal request " + requestId + " is already in terminal status " + reversalRequest.getStatus()
+            );
+        }
+
+        String rejectedBy = auditHelper.currentActor().trim();
+        String rejectionReason = (reason != null && !reason.isBlank()) ? reason.trim() : null;
+        Instant now = auditHelper.now().truncatedTo(ChronoUnit.MICROS);
+
+        reversalRequest.setStatus(ReversalRequestStatus.REJECTED);
+        reversalRequest.setApprovedBy(rejectedBy);
+        reversalRequest.setApprovedAt(now);
+        JournalReversalRequestEntity saved = reversalRequestRepository.save(reversalRequest);
+
+        JournalEntryEntity originalEntry = journalEntryRepository.findById(saved.getJournalEntryId()).orElse(null);
+
+        Map<String, Object> auditPayload = new LinkedHashMap<>();
+        auditPayload.put("reversalRequestId", saved.getId());
+        auditPayload.put("journalEntryId", saved.getJournalEntryId());
+        auditPayload.put("referenceId", originalEntry != null ? originalEntry.getReferenceId() : null);
+        auditPayload.put("requestedBy", saved.getRequestedBy());
+        auditPayload.put("rejectedBy", rejectedBy);
+        auditPayload.put("approvedBy", rejectedBy);
+        auditPayload.put("approvedAt", now);
+        auditPayload.put("rejectionReason", rejectionReason);
+        auditPayload.put("status", ReversalRequestStatus.REJECTED.name());
+        auditRecorder.recordEvent("JOURNAL_REVERSAL_REJECTED", "JOURNAL_REVERSAL_REQUEST", saved.getId(), auditPayload);
+
+        return toReversalRequestView(saved, originalEntry);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Page<ReversalRequestView> listReversalRequests(String status, int page, int size) {
         if (reversalRequestRepository == null) {

@@ -1437,11 +1437,13 @@ async function loadReversalRequests() {
         actionHtml = '<span class="text-[11px] text-slate-500" title="Approval requires OPS_CHECKER, SENIOR_CHECKER, or ADMIN">Checker / Admin only</span>';
       } else {
         const selfHint = isSameAsRequester
-          ? '<span class="mr-1.5 text-[10px] text-amber-300" title="Authenticated operator matches requester — backend enforces 422">Same actor</span>'
+          ? '<span class="mr-1.5 text-[10px] text-amber-300" title="Authenticated operator matches requester — backend enforces 422 on approval">Same actor</span>'
           : '';
-        actionHtml = `${selfHint}<button type="button" data-action="approve-reversal" data-request-id="${escapeHtml(reqId)}" data-journal-ref="${escapeHtml(req.journalReferenceId || '')}" class="px-2.5 py-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 text-[11px] font-medium text-emerald-200 transition">
+        actionHtml = `<div class="inline-flex items-center justify-end gap-1.5">${selfHint}<button type="button" data-action="approve-reversal" data-request-id="${escapeHtml(reqId)}" data-journal-ref="${escapeHtml(req.journalReferenceId || '')}" class="px-2.5 py-1 rounded-md border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/60 text-[11px] font-medium text-emerald-200 transition">
           Approve Reversal
-        </button>`;
+        </button><button type="button" data-action="reject-reversal" data-request-id="${escapeHtml(reqId)}" data-journal-ref="${escapeHtml(req.journalReferenceId || '')}" class="px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 text-[11px] font-medium text-rose-200 transition">
+          Reject
+        </button></div>`;
       }
 
       return `
@@ -1527,6 +1529,49 @@ async function approveReversalRequest(requestId, journalRef) {
       );
     } else {
       showToast('error', 'Reversal Approval Failed', (error && (error.detail || error.message)) || 'Unable to approve reversal request');
+    }
+    await loadReversalRequests();
+    return null;
+  }
+}
+
+/**
+ * Rejects a pending reversal request via POST /api/v1/reversal-requests/{requestId}/reject.
+ */
+async function rejectReversalRequest(requestId, journalRef) {
+  if (!requestId) {
+    return null;
+  }
+  if (!AuthState.token) {
+    showToast('warn', 'Authentication Required', 'Switch persona to a Checker or Admin before rejecting reversal requests.');
+    return null;
+  }
+
+  try {
+    const data = await apiFetch(`/api/v1/reversal-requests/${encodeURIComponent(requestId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({
+        reason: 'Rejected by checker in Ops Console',
+      }),
+    });
+    showToast(
+      'info',
+      'Reversal Request Rejected',
+      `Rejected reversal request for ${journalRef || requestId}. Journal remains active and eligible for future requests.`,
+    );
+    await loadReversalRequests();
+    await loadJournals();
+    return data;
+  } catch (error) {
+    const status = error && error.status;
+    if (status === 403) {
+      showToast(
+        'error',
+        '403 Forbidden — Checker or Admin Role Required',
+        'Rejecting journal reversal requests requires OPS_CHECKER, SENIOR_CHECKER, or ADMIN.',
+      );
+    } else {
+      showToast('error', 'Reversal Rejection Failed', (error && (error.detail || error.message)) || 'Unable to reject reversal request');
     }
     await loadReversalRequests();
     return null;
@@ -3512,6 +3557,9 @@ function bindConsoleEventHandlers() {
         break;
       case 'approve-reversal':
         approveReversalRequest(actionEl.dataset.requestId || '', actionEl.dataset.journalRef || '');
+        break;
+      case 'reject-reversal':
+        rejectReversalRequest(actionEl.dataset.requestId || '', actionEl.dataset.journalRef || '');
         break;
       case 'dismiss-duplicate':
         dismissDuplicateBreak(actionEl.dataset.breakId || '');

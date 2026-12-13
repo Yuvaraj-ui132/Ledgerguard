@@ -110,6 +110,7 @@ public class SecurityConfig {
                             ).hasAnyRole("OPS_MAKER", "OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
                             .requestMatchers(HttpMethod.POST,
                                     "/api/v1/reversal-requests/*/approve",
+                                    "/api/v1/reversal-requests/*/reject",
                                     "/api/v1/journals/*/reverse"
                             ).hasAnyRole("OPS_CHECKER", "SENIOR_CHECKER", "ADMIN")
                             .requestMatchers(HttpMethod.POST,

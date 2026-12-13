@@ -14,6 +14,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Deterministic offline fallback model client used when external LLM auto-configuration is disabled.
@@ -23,20 +24,32 @@ import java.util.Optional;
 class DeterministicTriageModelClient implements TriageModelClient {
 
     static final String DEFAULT_SUSPENSE_ACCOUNT_CODE = "SUSPENSE-CLEARING";
+    static final String DEFAULT_CLEARING_ACCOUNT_CODE = "DEMO_SETTLEMENT_CLEARING";
+    static final String DEFAULT_FEE_ACCOUNT_CODE = "DEMO_GATEWAY_FEE_EXPENSE";
 
     private final String suspenseAccountCode;
+    private final String clearingAccountCode;
+    private final String feeAccountCode;
 
     DeterministicTriageModelClient() {
-        this(DEFAULT_SUSPENSE_ACCOUNT_CODE);
+        this(DEFAULT_SUSPENSE_ACCOUNT_CODE, DEFAULT_CLEARING_ACCOUNT_CODE, DEFAULT_FEE_ACCOUNT_CODE);
+    }
+
+    DeterministicTriageModelClient(String suspenseAccountCode) {
+        this(suspenseAccountCode, DEFAULT_CLEARING_ACCOUNT_CODE, DEFAULT_FEE_ACCOUNT_CODE);
     }
 
     @Autowired
     DeterministicTriageModelClient(
             @Value("${ledgerguard.triage.suspense-account-code:" + DEFAULT_SUSPENSE_ACCOUNT_CODE + "}")
-            String suspenseAccountCode) {
-        this.suspenseAccountCode = (suspenseAccountCode != null && !suspenseAccountCode.isBlank())
-                ? suspenseAccountCode.trim()
-                : "";
+            String suspenseAccountCode,
+            @Value("${ledgerguard.triage.clearing-account-code:" + DEFAULT_CLEARING_ACCOUNT_CODE + "}")
+            String clearingAccountCode,
+            @Value("${ledgerguard.triage.fee-account-code:" + DEFAULT_FEE_ACCOUNT_CODE + "}")
+            String feeAccountCode) {
+        this.suspenseAccountCode = normalizeConfiguredCode(suspenseAccountCode);
+        this.clearingAccountCode = normalizeConfiguredCode(clearingAccountCode);
+        this.feeAccountCode = normalizeConfiguredCode(feeAccountCode);
     }
 
     @Override
@@ -48,9 +61,10 @@ class DeterministicTriageModelClient implements TriageModelClient {
         String breakCurrency = normalizeCurrency(breakView.currency());
 
         if (breakView.breakReason() == BreakReason.AMOUNT_MISMATCH_BEYOND_TOLERANCE && breakView.variancePaise() < 0) {
-            Optional<AccountView> expenseAccount = findFirstByTypeAndCurrency(accounts, AccountType.EXPENSE, breakCurrency);
-            Optional<AccountView> clearingAccount = findFirstByTypeAndCurrency(accounts, AccountType.ASSET, breakCurrency)
-                    .or(() -> findFirstByTypeAndCurrency(accounts, AccountType.CLEARING, breakCurrency));
+            Optional<AccountView> expenseAccount = findConfiguredAccount(
+                    accounts, feeAccountCode, breakCurrency, Set.of(AccountType.EXPENSE));
+            Optional<AccountView> clearingAccount = findConfiguredAccount(
+                    accounts, clearingAccountCode, breakCurrency, Set.of(AccountType.ASSET, AccountType.CLEARING));
 
             if (expenseAccount.isPresent() && clearingAccount.isPresent()) {
                 return new TriageProposalOutput(
@@ -60,16 +74,25 @@ class DeterministicTriageModelClient implements TriageModelClient {
                         absVariance,
                         new BigDecimal("0.8800"),
                         "Short-settlement variance of " + absVariance + " paise on " + breakView.externalReference()
-                                + " proposed as fee/deduction adjustment.",
+                                + " proposed as fee/deduction adjustment ("
+                                + expenseAccount.get().code() + " -> " + clearingAccount.get().code() + ").",
                         buildRefs(breakView, candidateEntry)
                 );
             }
+            return escalateMissingAccounts(
+                    breakView,
+                    candidateEntry,
+                    breakCurrency,
+                    expenseAccount.isEmpty() ? displayCode(feeAccountCode) : null,
+                    clearingAccount.isEmpty() ? displayCode(clearingAccountCode) : null
+            );
         }
 
         if (breakView.breakReason() == BreakReason.MISSING_INTERNAL_ENTRY) {
-            Optional<AccountView> clearingAccount = findFirstByTypeAndCurrency(accounts, AccountType.ASSET, breakCurrency)
-                    .or(() -> findFirstByTypeAndCurrency(accounts, AccountType.CLEARING, breakCurrency));
-            Optional<AccountView> suspenseAccount = findConfiguredSuspenseAccount(accounts, breakCurrency);
+            Optional<AccountView> clearingAccount = findConfiguredAccount(
+                    accounts, clearingAccountCode, breakCurrency, Set.of(AccountType.ASSET, AccountType.CLEARING));
+            Optional<AccountView> suspenseAccount = findConfiguredAccount(
+                    accounts, suspenseAccountCode, breakCurrency, Set.of(AccountType.LIABILITY));
 
             if (clearingAccount.isPresent() && suspenseAccount.isPresent()) {
                 return new TriageProposalOutput(
@@ -79,22 +102,18 @@ class DeterministicTriageModelClient implements TriageModelClient {
                         absVariance,
                         new BigDecimal("0.7800"),
                         "Unmatched bank settlement " + breakView.externalReference()
-                                + " routed to configured suspense account " + suspenseAccount.get().code()
+                                + " routed from " + clearingAccount.get().code()
+                                + " to configured suspense account " + suspenseAccount.get().code()
                                 + " pending customer/merchant attribution.",
                         buildRefs(breakView, candidateEntry)
                 );
             }
-            return new TriageProposalOutput(
-                    ProposedAction.ESCALATE_MANUAL_INVESTIGATION,
-                    null,
-                    null,
-                    0L,
-                    new BigDecimal("0.6000"),
-                    "No configured suspense account ("
-                            + (suspenseAccountCode.isBlank() ? "<unset>" : suspenseAccountCode)
-                            + ") available in currency " + breakCurrency
-                            + " for " + breakView.externalReference() + "; manual review required.",
-                    buildRefs(breakView, candidateEntry)
+            return escalateMissingAccounts(
+                    breakView,
+                    candidateEntry,
+                    breakCurrency,
+                    clearingAccount.isEmpty() ? displayCode(clearingAccountCode) : null,
+                    suspenseAccount.isEmpty() ? displayCode(suspenseAccountCode) : null
             );
         }
 
@@ -110,26 +129,55 @@ class DeterministicTriageModelClient implements TriageModelClient {
         );
     }
 
-    private Optional<AccountView> findFirstByTypeAndCurrency(
+    private TriageProposalOutput escalateMissingAccounts(
+            ReconciliationBreakView breakView,
+            JournalEntryView candidateEntry,
+            String breakCurrency,
+            String firstMissingCode,
+            String secondMissingCode) {
+        String missingSummary;
+        if (firstMissingCode != null && secondMissingCode != null) {
+            missingSummary = firstMissingCode + ", " + secondMissingCode;
+        } else if (firstMissingCode != null) {
+            missingSummary = firstMissingCode;
+        } else {
+            missingSummary = secondMissingCode;
+        }
+        return new TriageProposalOutput(
+                ProposedAction.ESCALATE_MANUAL_INVESTIGATION,
+                null,
+                null,
+                0L,
+                new BigDecimal("0.6000"),
+                "Configured triage account(s) unavailable in currency " + breakCurrency
+                        + " (" + missingSummary + ") for " + breakView.externalReference()
+                        + "; manual review required.",
+                buildRefs(breakView, candidateEntry)
+        );
+    }
+
+    private Optional<AccountView> findConfiguredAccount(
             List<AccountView> accounts,
-            AccountType type,
-            String breakCurrency) {
+            String configuredCode,
+            String breakCurrency,
+            Set<AccountType> allowedTypes) {
+        if (configuredCode.isBlank()) {
+            return Optional.empty();
+        }
+        String targetCode = configuredCode.trim().toUpperCase(Locale.ROOT);
         return accounts.stream()
-                .filter(a -> a.accountType() == type)
+                .filter(a -> allowedTypes.contains(a.accountType()))
+                .filter(a -> a.code() != null && a.code().trim().toUpperCase(Locale.ROOT).equals(targetCode))
                 .filter(a -> normalizeCurrency(a.currency()).equals(breakCurrency))
                 .findFirst();
     }
 
-    private Optional<AccountView> findConfiguredSuspenseAccount(List<AccountView> accounts, String breakCurrency) {
-        if (suspenseAccountCode.isBlank()) {
-            return Optional.empty();
-        }
-        String targetCode = suspenseAccountCode.trim().toUpperCase(Locale.ROOT);
-        return accounts.stream()
-                .filter(a -> a.accountType() == AccountType.LIABILITY)
-                .filter(a -> a.code() != null && a.code().trim().toUpperCase(Locale.ROOT).equals(targetCode))
-                .filter(a -> normalizeCurrency(a.currency()).equals(breakCurrency))
-                .findFirst();
+    private static String normalizeConfiguredCode(String code) {
+        return (code != null && !code.isBlank()) ? code.trim() : "";
+    }
+
+    private static String displayCode(String code) {
+        return (code == null || code.isBlank()) ? "<unset>" : code;
     }
 
     private static String normalizeCurrency(String rawCurrency) {

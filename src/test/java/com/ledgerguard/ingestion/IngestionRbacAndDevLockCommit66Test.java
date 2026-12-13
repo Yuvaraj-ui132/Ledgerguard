@@ -241,6 +241,12 @@ class IngestionRbacAndDevLockCommit66Test {
                         UUID.randomUUID(), "REV-2", "Reversal", EntryType.REVERSAL,
                         journalId, "Customer refund", Instant.now(), List.of()
                 ));
+        when(ledgerFacade.rejectReversal(requestId, "Cancelled by checker"))
+                .thenReturn(new ReversalRequestView(
+                        requestId, journalId, "PAY-OK-1", EntryType.PAYMENT, "INR",
+                        "Customer refund", ReversalRequestStatus.REJECTED, "ops.alice", Instant.now(),
+                        "senior.priya", Instant.now(), null
+                ));
 
         // INGESTION cannot create or list reversal requests -> 403
         mockMvc.perform(post("/api/v1/journals/{id}/reversal-requests", journalId)
@@ -254,7 +260,7 @@ class IngestionRbacAndDevLockCommit66Test {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ingestionToken))
                 .andExpect(status().isForbidden());
 
-        // OPS_MAKER can request & list reversal requests -> 201 / 200, but CANNOT approve -> 403
+        // OPS_MAKER can request & list reversal requests -> 201 / 200, but CANNOT approve or reject -> 403
         mockMvc.perform(post("/api/v1/journals/{id}/reversal-requests", journalId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + makerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -272,6 +278,24 @@ class IngestionRbacAndDevLockCommit66Test {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + makerToken)
                         .header("Idempotency-Key", "rev-maker-403"))
                 .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/reject", requestId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + makerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Maker cannot call checker reject endpoint"}
+                                """))
+                .andExpect(status().isForbidden());
+
+        // OPS_CHECKER / SENIOR_CHECKER / ADMIN can reject -> 200 OK
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/reject", requestId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + seniorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Cancelled by checker"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
 
         // OPS_CHECKER / SENIOR_CHECKER / ADMIN can approve -> 201 Created
         mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", requestId)

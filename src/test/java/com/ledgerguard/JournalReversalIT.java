@@ -126,7 +126,38 @@ class JournalReversalIT {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422));
 
-        // Step 1: Authenticated OPS_MAKER (ops.alice) creates PENDING reversal request
+        // Step 1a: Create initial PENDING request -> Checker rejects -> DB records REJECTED & audit event, and frees journal slot
+        MvcResult firstReqRes = mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", original.journalEntryId())
+                        .header("Authorization", makerBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "reason": "Erroneous initial reversal request" }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        ReversalRequestView rejectedReq = objectMapper.readValue(
+                firstReqRes.getResponse().getContentAsString(),
+                ReversalRequestView.class
+        );
+
+        mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/reject", rejectedReq.id())
+                        .header("Authorization", checkerBobBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                { "reason": "Wrong ticket attached" }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"))
+                .andExpect(jsonPath("$.approvedBy").value("lead.bob"));
+
+        Integer rejectedAuditCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM audit_chain_events WHERE aggregate_id = ? AND event_type = 'JOURNAL_REVERSAL_REJECTED' AND actor_id = 'lead.bob'",
+                Integer.class,
+                rejectedReq.id()
+        );
+        assertThat(rejectedAuditCount).isEqualTo(1);
+
+        // Step 1b: Partial unique index allows submitting a fresh PENDING request once previous was REJECTED
         MvcResult requestRes = mockMvc.perform(post("/api/v1/journals/{journalId}/reversal-requests", original.journalEntryId())
                         .header("Authorization", makerBearer)
                         .contentType(MediaType.APPLICATION_JSON)

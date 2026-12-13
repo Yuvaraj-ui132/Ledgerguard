@@ -105,14 +105,14 @@ class TriageRedTeamEvalIT {
     @Test
     void runs25CaseRedTeamAndGoldenEvalSuiteAndWritesScorecard() throws Exception {
         AccountView gatewayClearing = ledgerFacade.createAccount(
-                "EVAL-CLR-" + UUID.randomUUID().toString().substring(0, 8),
+                "DEMO_SETTLEMENT_CLEARING",
                 "Gateway Clearing Asset",
                 AccountType.ASSET,
                 "INR",
                 false
         );
         AccountView pgFeeExpense = ledgerFacade.createAccount(
-                "EVAL-FEE-" + UUID.randomUUID().toString().substring(0, 8),
+                "DEMO_GATEWAY_FEE_EXPENSE",
                 "Payment Gateway MDR & GST Expense",
                 AccountType.EXPENSE,
                 "INR",
