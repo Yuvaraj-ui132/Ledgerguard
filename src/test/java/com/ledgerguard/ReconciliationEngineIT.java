@@ -181,10 +181,12 @@ class ReconciliationEngineIT {
                 .andExpect(status().isOk())
                 .andReturn();
 
-        List<ReconciliationBreakView> openBreaks = objectMapper.convertValue(
-                objectMapper.readTree(breaksResult.getResponse().getContentAsString()).get("content"),
-                objectMapper.getTypeFactory().constructCollectionType(List.class, ReconciliationBreakView.class)
-        );
+        List<ReconciliationBreakView> openBreaks = objectMapper.<List<ReconciliationBreakView>>convertValue(
+                        objectMapper.readTree(breaksResult.getResponse().getContentAsString()).get("content"),
+                        objectMapper.getTypeFactory().constructCollectionType(List.class, ReconciliationBreakView.class)
+                ).stream()
+                .filter(b -> summary.id().equals(b.batchId()))
+                .toList();
         assertThat(openBreaks).hasSize(2);
 
         ReconciliationBreakView shortSettlementBreak = openBreaks.stream()

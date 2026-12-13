@@ -200,7 +200,7 @@ class AdjustmentReversalLifecycleIT {
         mockMvc.perform(post("/api/v1/reversal-requests/{requestId}/approve", revRequest.id())
                         .header("Authorization", reviewerBearer)
                         .header("Idempotency-Key", "rev-adj-" + suffix))
-                .andExpect(status().isOk());
+                .andExpect(status().isCreated());
 
         // Approval is SUPERSEDED, precedent memory deleted, break is OPEN, separate audit rows present
         String statusInDb = jdbcTemplate.queryForObject(
