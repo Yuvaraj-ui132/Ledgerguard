@@ -142,6 +142,13 @@ class LedgerService implements LedgerFacade {
         if (type == null) {
             throw new IllegalArgumentException("Account type must not be null");
         }
+        if (allowOverdraft) {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            if (authentication != null && !hasRole("ROLE_ADMIN")) {
+                throw new AccessDeniedException(
+                        "Only ADMIN may create ledger accounts with allowOverdraft=true");
+            }
+        }
 
         String normalizedCode = code.trim();
         String normalizedCurrency = normalizeCurrency(currency);
@@ -491,13 +498,17 @@ class LedgerService implements LedgerFacade {
     }
 
     private static boolean hasSeniorApprovalAuthority() {
+        return hasRole("ROLE_SENIOR_CHECKER") || hasRole("ROLE_ADMIN");
+    }
+
+    private static boolean hasRole(String expectedRole) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null) {
             return false;
         }
         return authentication.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
-                .anyMatch(authority -> "ROLE_SENIOR_CHECKER".equals(authority) || "ROLE_ADMIN".equals(authority));
+                .anyMatch(expectedRole::equals);
     }
 
     @Override

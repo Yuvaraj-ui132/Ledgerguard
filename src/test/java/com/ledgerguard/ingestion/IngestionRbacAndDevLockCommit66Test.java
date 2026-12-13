@@ -541,6 +541,54 @@ class IngestionRbacAndDevLockCommit66Test {
     }
 
     @Test
+    void onlyAdminMayCreateAccountWithAllowOverdraftTrue() throws Exception {
+        String makerToken = jwtTokenService.issueToken("ops.alice", List.of("OPS_MAKER"), 3600L);
+        String checkerToken = jwtTokenService.issueToken("lead.bob", List.of("OPS_CHECKER"), 3600L);
+        String seniorCheckerToken = jwtTokenService.issueToken("lead.carol", List.of("SENIOR_CHECKER"), 3600L);
+        String auditorToken = jwtTokenService.issueToken("audit.erin", List.of("AUDITOR"), 3600L);
+        String adminToken = jwtTokenService.issueToken("admin.dave", List.of("ADMIN"), 3600L);
+
+        for (String nonAdminToken : List.of(makerToken, checkerToken, seniorCheckerToken, auditorToken)) {
+            mockMvc.perform(post("/api/v1/accounts")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + nonAdminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "code": "NONADMIN-OD-1",
+                                      "name": "Unauthorized Overdraft",
+                                      "accountType": "ASSET",
+                                      "currency": "INR",
+                                      "allowOverdraft": true
+                                    }
+                                    """))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.status").value(403));
+        }
+        verifyNoInteractions(ledgerFacade);
+
+        when(ledgerFacade.createAccount("ADMIN-OD-1", "Admin Overdraft", AccountType.ASSET, "INR", true))
+                .thenReturn(new AccountView(
+                        UUID.randomUUID(), "ADMIN-OD-1", "Admin Overdraft", AccountType.ASSET, "INR", 0L, true, Instant.now()
+                ));
+
+        mockMvc.perform(post("/api/v1/accounts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "ADMIN-OD-1",
+                                  "name": "Admin Overdraft",
+                                  "accountType": "ASSET",
+                                  "currency": "INR",
+                                  "allowOverdraft": true
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.code").value("ADMIN-OD-1"))
+                .andExpect(jsonPath("$.allowOverdraft").value(true));
+    }
+
+    @Test
     void devDemoControllerAndSeederDisabledUnderCloudProdAndUnsetProfiles() {
         WebApplicationContextRunner runner = new WebApplicationContextRunner()
                 .withUserConfiguration(DemoBeanRegistrationConfig.class);
