@@ -12,6 +12,8 @@ import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -58,6 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class KafkaOutboxEndToEndIT {
 
+    private static final Logger log = LoggerFactory.getLogger(KafkaOutboxEndToEndIT.class);
     private static final String OUTBOX_TOPIC = "ledgerguard.domain.events";
     private static final String CONSUMER_GROUP = "ledgerguard-outbox-consumer";
 
@@ -80,6 +83,10 @@ class KafkaOutboxEndToEndIT {
         registry.add("ledgerguard.outbox.enabled", () -> "true");
         registry.add("ledgerguard.outbox.scheduling-enabled", () -> "false");
         registry.add("ledgerguard.outbox.kafka-enabled", () -> "true");
+        registry.add("logging.level.org.springframework.transaction", () -> "DEBUG");
+        registry.add("logging.level.org.springframework.orm.jpa", () -> "DEBUG");
+        registry.add("logging.level.org.hibernate.SQL", () -> "DEBUG");
+        registry.add("logging.level.org.hibernate.orm.jdbc.bind", () -> "TRACE");
     }
 
     @Autowired
@@ -297,6 +304,18 @@ class KafkaOutboxEndToEndIT {
 
         // Next relay cycle publishes to Kafka and inbox consumer records it once
         outboxRelayWorker.relayPendingEvents();
+
+        Map<String, Object> postRelayRow = jdbcTemplate.queryForMap(
+                "SELECT status, retry_count, next_attempt_at, last_error FROM outbox_events WHERE id = ?",
+                failingEventId
+        );
+        log.info("Post-relay outbox row for {} on thread [{}]: status={}, retry_count={}, next_attempt_at={}, last_error={}",
+                failingEventId,
+                Thread.currentThread().getName(),
+                postRelayRow.get("status"),
+                postRelayRow.get("retry_count"),
+                postRelayRow.get("next_attempt_at"),
+                postRelayRow.get("last_error"));
 
         String finalStatus = jdbcTemplate.queryForObject(
                 "SELECT status FROM outbox_events WHERE id = ?",
