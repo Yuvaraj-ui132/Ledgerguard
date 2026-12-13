@@ -57,9 +57,9 @@ If left disabled (`LEDGERGUARD_OUTBOX_KAFKA_ENABLED=false`), LedgerGuard's trans
    - `runtime: docker` (`./Dockerfile`)
    - `plan: free`
    - `healthCheckPath: /actuator/health`
-   - `SPRING_PROFILES_ACTIVE=prod`
-   - `LEDGERGUARD_SECURITY_JWT_SECRET` (`generateValue: true`)
-3. Fill in the `sync: false` secrets (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, and optional Upstash Kafka / `GEMINI_API_KEY`).
+   - `SPRING_PROFILES_ACTIVE=cloud`
+   - `AUDIT_HMAC_SECRET` (`generateValue: true`)
+3. Fill in the `sync: false` secrets (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `JWT_SECRET` — must be >= 32 bytes and distinct from `AUDIT_HMAC_SECRET` — and optional `CORS_ALLOWED_ORIGINS` / `GEMINI_API_KEY`).
 4. **Render Free Cold-Start Note:** Render free web services spin down after inactivity; expect a **30–50 second cold-start** while JVM + Flyway + Spring Modulith initialize on the first request (`Dockerfile` includes `HEALTHCHECK --start-period=45s` and passes `-Dserver.port=${PORT:-8080}`).
 
 ### Alternative: Koyeb Free Nano (`0.1 vCPU / 512MB`)
@@ -69,20 +69,21 @@ If deploying on **Koyeb**:
 
 ---
 
-## 4. Production Security (`prod`) & Offline Recruiter Demo JWTs
+## 4. Production Security (`cloud` / `prod`) & Offline Recruiter Demo JWTs
 
-When `SPRING_PROFILES_ACTIVE=prod` is active:
-- **Dev endpoints are disabled:** `DevAuthController` (`POST /api/v1/dev/token`) and `DevDemoController` (`POST /api/v1/dev/seed-demo`) are annotated with `@Profile("!prod")`, and `SecurityConfig` restricts `/api/v1/dev/**`—meaning unauthenticated token minting is completely disabled in production.
-- **Strong JWT Secret Enforced:** `application-prod.yml` binds `ledgerguard.security.jwt-secret: ${LEDGERGUARD_SECURITY_JWT_SECRET}` with no weak default fallback (`JwtTokenService` requires at least 32 bytes for HS256).
+When `SPRING_PROFILES_ACTIVE=cloud` (or `prod`) is active:
+- **Dev endpoints are disabled:** `DevAuthController` (`POST /api/v1/dev/token`) and `DevDemoController` (`POST /api/v1/dev/seed-demo`) are annotated with `@Profile({"local", "dev", "test"})` and `ledgerguard.security.dev-auth-enabled=true` opt-in (`application-cloud.yml` explicitly sets `dev-auth-enabled: false`), and `SecurityConfig` leaves `/api/v1/dev/**` unpermitted—meaning unauthenticated token minting is completely disabled outside local/dev/test opt-in environments.
+- **Fail-Closed Distinct Secrets Enforced:** `application-cloud.yml` and `application-prod.yml` require both `JWT_SECRET` (at least 32 bytes for HS256) and a distinct `AUDIT_HMAC_SECRET` (at least 32 bytes for keyed audit-chain HMAC-SHA256). Startup fails closed with `IllegalStateException` if either secret is missing, placeholder, `< 32` bytes, or identical to the other.
+- **Database Role Hardening Note:** For production PostgreSQL deployments, use a dedicated non-superuser runtime role (without DDL/trigger-bypass privileges) rather than the migration/schema owner so `BEFORE UPDATE OR DELETE OR TRUNCATE` triggers on `journal_entries`, `journal_postings`, and `audit_chain_events` remain non-bypassable at runtime.
 
 ### Minting a Scoped Demo JWT Offline for the Ops Command Center UI
 
-To test the live deployed Ops Command Center UI (`https://<your-app>.onrender.com/`) safely as an administrator or auditor, mint a short-lived HS256 JWT offline using your Render `LEDGERGUARD_SECURITY_JWT_SECRET`:
+To test the live deployed Ops Command Center UI (`https://<your-app>.onrender.com/`) safely as an administrator or auditor, mint a short-lived HS256 JWT offline using your Render `JWT_SECRET`:
 
 ```python
 import base64, hashlib, hmac, json, time
 
-SECRET = "replace-with-your-render-LEDGERGUARD_SECURITY_JWT_SECRET".encode()
+SECRET = "replace-with-your-render-JWT_SECRET".encode()
 
 def b64u(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()

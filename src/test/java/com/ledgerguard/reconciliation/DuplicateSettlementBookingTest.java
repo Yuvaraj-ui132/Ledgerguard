@@ -8,6 +8,7 @@ import com.ledgerguard.outbox.OutboxPublisher;
 import com.ledgerguard.shared.AuditHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
@@ -21,6 +22,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DuplicateSettlementBookingTest {
@@ -29,6 +31,7 @@ class DuplicateSettlementBookingTest {
     private SettlementItemRepository itemRepository;
     private ReconciliationBreakRepository breakRepository;
     private LedgerFacade ledgerFacade;
+    private OutboxPublisher outboxPublisher;
     private ReconciliationEngineService engine;
 
     @BeforeEach
@@ -37,6 +40,7 @@ class DuplicateSettlementBookingTest {
         itemRepository = mock(SettlementItemRepository.class);
         breakRepository = mock(ReconciliationBreakRepository.class);
         ledgerFacade = mock(LedgerFacade.class);
+        outboxPublisher = mock(OutboxPublisher.class);
 
         when(batchRepository.existsByFileSha256(anyString())).thenReturn(false);
         when(batchRepository.existsByBatchReference(anyString())).thenReturn(false);
@@ -75,7 +79,7 @@ class DuplicateSettlementBookingTest {
                 breakRepository,
                 new SettlementCsvParser(),
                 ledgerFacade,
-                mock(OutboxPublisher.class),
+                outboxPublisher,
                 mock(AuditRecorder.class),
                 new AuditHelper(),
                 new ObjectMapper(),
@@ -99,13 +103,30 @@ class DuplicateSettlementBookingTest {
                         0L,
                         "INR",
                         Instant.now(),
-                        "Re-uploaded settled missing entry"
+                        "SECRET_RAW_NARRATION_PAN_ABCDE1234F"
                 )),
                 "ops.alice"
         );
 
         assertThat(summary.breakCount()).isEqualTo(1);
         assertThat(summary.breaks().get(0).breakReason()).isEqualTo(BreakReason.DUPLICATE_SETTLEMENT);
+
+        ArgumentCaptor<Object> outboxCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(outboxPublisher).enqueue(
+                eq("RECONCILIATION_BATCH"),
+                eq(summary.id()),
+                eq("ReconciliationBatchCompleted"),
+                outboxCaptor.capture()
+        );
+        String outboxJson = new ObjectMapper().writeValueAsString(outboxCaptor.getValue());
+        assertThat(outboxJson)
+                .contains("BATCH-DUP-CHECK-2")
+                .contains("\"totalRows\":1")
+                .contains("\"breakCount\":1")
+                .doesNotContain("\"items\"")
+                .doesNotContain("\"breaks\"")
+                .doesNotContain("rawNarration")
+                .doesNotContain("SECRET_RAW_NARRATION");
     }
 
     @Test

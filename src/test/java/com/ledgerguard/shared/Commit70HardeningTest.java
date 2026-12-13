@@ -30,4 +30,12 @@ class Commit70HardeningTest {
                 .contains("severity: 'HIGH,CRITICAL'")
                 .contains("exit-code: '1'");
     }
+
+    @Test
+    void envExampleDefinesDistinctAuditHmacSecretAndDevAuthDisabled() throws Exception {
+        String envExample = Files.readString(Path.of(".env.example"));
+        assertThat(envExample)
+                .contains("AUDIT_HMAC_SECRET=")
+                .contains("LEDGERGUARD_DEV_AUTH_ENABLED=false");
+    }
 }

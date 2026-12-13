@@ -289,8 +289,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 sourceProvider,
                 externalReference,
                 List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED),
-                excludeId
-        );
+                excludeId);
     }
 
     private boolean isValidTransition(BreakStatus from, BreakStatus to) {
@@ -298,7 +297,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
             case OPEN -> to == BreakStatus.AI_TRIAGED || to == BreakStatus.DISMISSED;
             case AI_TRIAGED -> to == BreakStatus.PENDING_APPROVAL || to == BreakStatus.DISMISSED;
             case PENDING_APPROVAL ->
-                    to == BreakStatus.RESOLVED || to == BreakStatus.AI_TRIAGED || to == BreakStatus.DISMISSED;
+                to == BreakStatus.RESOLVED || to == BreakStatus.AI_TRIAGED || to == BreakStatus.DISMISSED;
             case RESOLVED, DISMISSED -> false;
         };
     }
@@ -340,8 +339,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 fileSha256,
                 rawInputs.size(),
                 actor,
-                now
-        ));
+                now));
 
         List<SettlementItemEntity> items = new ArrayList<>(rawInputs.size());
         Instant minSettledAt = rawInputs.get(0).settledAt();
@@ -367,8 +365,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     input.reportedFeePaise(),
                     currency,
                     input.settledAt(),
-                    input.rawNarration().trim()
-            ));
+                    input.rawNarration().trim()));
         }
         items = itemRepository.saveAll(items);
 
@@ -377,8 +374,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
         List<JournalEntryView> candidates = ledgerFacade.findEntriesForReconciliation(
                 EntryType.PAYMENT,
                 searchFrom,
-                searchTo
-        );
+                searchTo);
 
         Map<String, JournalEntryView> candidatesByRef = new HashMap<>();
         for (JournalEntryView candidate : candidates) {
@@ -387,12 +383,14 @@ class ReconciliationEngineService implements ReconciliationFacade {
 
         Set<UUID> claimedJournalIds = new HashSet<>(itemRepository.findAllClaimedJournalEntryIds());
         Set<String> previouslyMatchedRefs = new HashSet<>(itemRepository.findAllPreviouslyMatchedExternalReferences());
-        Set<String> activeOrResolvedProviderRefKeys = new HashSet<>(breakRepository.findProviderReferenceKeysByBreakStatusIn(
-                List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL, BreakStatus.RESOLVED)
-        ));
+        Set<String> activeOrResolvedProviderRefKeys = new HashSet<>(
+                breakRepository.findProviderReferenceKeysByBreakStatusIn(
+                        List.of(BreakStatus.OPEN, BreakStatus.AI_TRIAGED, BreakStatus.PENDING_APPROVAL,
+                                BreakStatus.RESOLVED)));
 
         int exactCount = runPass1ExactMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
-        int feeAdjustedCount = runPass2FeeAdjustedMatch(items, candidatesByRef, claimedJournalIds, previouslyMatchedRefs);
+        int feeAdjustedCount = runPass2FeeAdjustedMatch(items, candidatesByRef, claimedJournalIds,
+                previouslyMatchedRefs);
         int fuzzyCount = runPass3FuzzyNarrationMatch(items, candidates, claimedJournalIds, previouslyMatchedRefs);
         List<ReconciliationBreakEntity> breaks = classifyResidualBreaks(
                 batch.getId(),
@@ -403,8 +401,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 claimedJournalIds,
                 previouslyMatchedRefs,
                 activeOrResolvedProviderRefKeys,
-                now
-        );
+                now);
 
         itemRepository.saveAll(items);
         if (!breaks.isEmpty()) {
@@ -425,7 +422,22 @@ class ReconciliationEngineService implements ReconciliationFacade {
         batchRepository.save(batch);
 
         ReconciliationBatchSummary summary = toBatchSummary(batch, items, breaks);
-        outboxPublisher.enqueue("RECONCILIATION_BATCH", batch.getId(), "ReconciliationBatchCompleted", summary);
+        BatchCompletedOutboxEvent outboxPayload = new BatchCompletedOutboxEvent(
+                batch.getId(),
+                batch.getBatchReference(),
+                batch.getSourceProvider(),
+                batch.getFileSha256(),
+                batch.getStatus(),
+                batch.getTotalRows(),
+                exactCount,
+                feeAdjustedCount,
+                fuzzyCount,
+                breaks.size(),
+                actor,
+                batch.getCreatedAt(),
+                batch.getCompletedAt()
+        );
+        outboxPublisher.enqueue("RECONCILIATION_BATCH", batch.getId(), "ReconciliationBatchCompleted", outboxPayload);
         if (auditRecorder != null) {
             auditRecorder.recordEvent(
                     "RECONCILIATION_BATCH_UPLOADED",
@@ -440,11 +452,26 @@ class ReconciliationEngineService implements ReconciliationFacade {
                             feeAdjustedCount,
                             fuzzyCount,
                             breaks.size(),
-                            actor
-                    )
-            );
+                            actor));
         }
         return summary;
+    }
+
+    private record BatchCompletedOutboxEvent(
+            UUID batchId,
+            String batchReference,
+            String sourceProvider,
+            String fileSha256,
+            BatchStatus status,
+            int totalRows,
+            int matchedExactCount,
+            int matchedFeeAdjustedCount,
+            int matchedFuzzyCount,
+            int breakCount,
+            String uploadedBy,
+            Instant createdAt,
+            Instant completedAt
+    ) {
     }
 
     private record BatchAuditPayload(
@@ -456,8 +483,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
             int matchedFeeAdjustedCount,
             int matchedFuzzyCount,
             int breakCount,
-            String uploadedBy
-    ) {
+            String uploadedBy) {
     }
 
     private int runPass1ExactMatch(
@@ -544,8 +570,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     item,
                     sortedCandidates,
                     claimedJournalIds,
-                    maxDelta
-            );
+                    maxDelta);
             if (bestCandidate != null) {
                 long hoursDelta = Duration.between(bestCandidate.createdAt(), item.getSettledAt()).abs().toHours();
                 item.setMatchStatus(MatchStatus.MATCHED_FUZZY_WINDOW);
@@ -648,8 +673,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                     candidateId,
                     reason,
                     variancePaise,
-                    now
-            ));
+                    now));
         }
         return breaks;
     }
@@ -789,8 +813,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 batch.getCreatedAt(),
                 batch.getCompletedAt(),
                 itemViews,
-                breakViews
-        );
+                breakViews);
     }
 
     private SettlementItemView toItemView(SettlementItemEntity item) {
@@ -806,8 +829,7 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 item.getMatchStatus(),
                 item.getMatchedJournalEntryId(),
                 item.getMatchConfidence(),
-                item.getMatchNotes()
-        );
+                item.getMatchNotes());
     }
 
     private ReconciliationBreakView toBreakView(
@@ -830,7 +852,6 @@ class ReconciliationEngineService implements ReconciliationFacade {
                 brk.getVariancePaise(),
                 brk.getStatus(),
                 brk.getCreatedAt(),
-                brk.getResolvedAt()
-        );
+                brk.getResolvedAt());
     }
 }

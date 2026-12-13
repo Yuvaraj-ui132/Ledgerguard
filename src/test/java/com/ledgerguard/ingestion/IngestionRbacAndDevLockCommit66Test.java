@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -223,6 +224,45 @@ class IngestionRbacAndDevLockCommit66Test {
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.entryType").value("REVERSAL"));
         }
+
+        // 7. Reversal second-approver headers & requestedBy/approvedBy separation
+        when(ledgerFacade.reverseJournal(eq(journalId), eq("Adjustment reverse"), anyString(), eq("senior.priya")))
+                .thenReturn(new JournalEntryResponse(
+                        UUID.randomUUID(), "REV-2", "Reversal", EntryType.REVERSAL,
+                        journalId, "Adjustment reverse", Instant.now(), List.of()
+                ));
+
+        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
+                        .header("Idempotency-Key", "rev-hdr-ok-" + UUID.randomUUID())
+                        .header("X-Second-Approver", "senior.priya")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Adjustment reverse", "requestedBy": "ops.alice"}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.entryType").value("REVERSAL"));
+
+        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
+                        .header("Idempotency-Key", "rev-same-req-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Adjustment reverse", "requestedBy": "senior.priya", "approvedBy": "senior.priya"}
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
+
+        mockMvc.perform(post("/api/v1/journals/{id}/reverse", journalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + checkerToken)
+                        .header("Idempotency-Key", "rev-hdr-mismatch-" + UUID.randomUUID())
+                        .header("X-Second-Approver", "senior.priya")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "Adjustment reverse", "approvedBy": "admin.dave"}
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422));
     }
 
     @Test

@@ -31,6 +31,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -149,15 +150,43 @@ class IngestionController {
     ResponseEntity<JsonNode> reverseJournal(
             @PathVariable UUID journalId,
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128) String idempotencyKey,
+            @RequestHeader(value = "X-Second-Approver", required = false) @Size(max = 100) String secondApproverHeader,
             @Valid @RequestBody ReverseJournalRequest request) {
         if (!hasAnyRole("ROLE_OPS_CHECKER", "ROLE_SENIOR_CHECKER", "ROLE_ADMIN")) {
             throw new AccessDeniedException("Only OPS_CHECKER, SENIOR_CHECKER, or ADMIN may reverse journals");
         }
+        String bodyApprover = normalizeOptionalText(request.approvedBy());
+        String headerApprover = normalizeOptionalText(secondApproverHeader);
+        if (bodyApprover != null && headerApprover != null && !bodyApprover.equalsIgnoreCase(headerApprover)) {
+            throw new BusinessRuleViolationException(
+                    "Conflicting second approver between X-Second-Approver header and approvedBy field");
+        }
+        String secondApprover = bodyApprover != null ? bodyApprover : headerApprover;
+        String requestedBy = normalizeOptionalText(request.requestedBy());
+        if (requestedBy != null && secondApprover != null && requestedBy.equalsIgnoreCase(secondApprover)) {
+            throw new BusinessRuleViolationException(
+                    "Reversal requestedBy and approvedBy must be distinct operators");
+        }
+        Map<String, Object> idempotentPayload = new LinkedHashMap<>();
+        idempotentPayload.put("journalId", journalId);
+        idempotentPayload.put("reason", request.reason().trim());
+        if (secondApprover != null) {
+            idempotentPayload.put("secondApprover", secondApprover);
+        }
+        if (requestedBy != null) {
+            idempotentPayload.put("requestedBy", requestedBy);
+        }
         return idempotentIngestionService.executeIdempotent(
                 idempotencyKey,
-                Map.of("journalId", journalId, "reason", request.reason().trim()),
-                () -> ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey)
+                idempotentPayload,
+                () -> (secondApprover == null && requestedBy == null)
+                        ? ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey)
+                        : ledgerFacade.reverseJournal(journalId, request.reason(), idempotencyKey, secondApprover)
         );
+    }
+
+    private static String normalizeOptionalText(String value) {
+        return (value != null && !value.isBlank()) ? value.trim() : null;
     }
 
     private void validatePaymentPostings(List<PostingAccountSpec> postings) {

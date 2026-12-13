@@ -6,6 +6,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.ledgerguard.shared.AuditHelper;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
@@ -64,6 +66,14 @@ class AuditChainService implements AuditRecorder, AuditFacade {
     private final ObjectMapper objectMapper;
     private final AuditHelper auditHelper;
     private final byte[] hmacKeyBytes;
+    @PersistenceContext
+    private EntityManager entityManager;
+    private volatile CachedIntegritySnapshot cachedIntegrity;
+
+    private static final long SUMMARY_CACHE_TTL_SECONDS = 5L;
+
+    private record CachedIntegritySnapshot(AuditIntegrityReport report, long totalCount, Instant cachedAt) {
+    }
 
     AuditChainService(
             AuditChainEventRepository repository,
@@ -194,6 +204,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
                 recordHash,
                 occurredAt
         ));
+        this.cachedIntegrity = null;
     }
 
     @Override
@@ -220,6 +231,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
             slice = repository.findAll(pageable);
             for (AuditChainEventEntity event : slice.getContent()) {
                 if (event.getSequenceNumber() != expectedSequenceNumber) {
+                    this.cachedIntegrity = null;
                     return new AuditIntegrityReport(
                             false,
                             verifiedCount,
@@ -235,6 +247,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
                 if (!MessageDigest.isEqual(
                         expectedPreviousHash.getBytes(StandardCharsets.UTF_8),
                         storedPrevHash.getBytes(StandardCharsets.UTF_8))) {
+                    this.cachedIntegrity = null;
                     return new AuditIntegrityReport(false, verifiedCount, event.getSequenceNumber(), STATUS_COMPROMISED);
                 }
 
@@ -252,6 +265,7 @@ class AuditChainService implements AuditRecorder, AuditFacade {
                 if (!MessageDigest.isEqual(
                         recomputed.getBytes(StandardCharsets.UTF_8),
                         storedRecordHash.getBytes(StandardCharsets.UTF_8))) {
+                    this.cachedIntegrity = null;
                     return new AuditIntegrityReport(false, verifiedCount, event.getSequenceNumber(), STATUS_COMPROMISED);
                 }
 
@@ -259,17 +273,23 @@ class AuditChainService implements AuditRecorder, AuditFacade {
                 expectedSequenceNumber++;
                 verifiedCount++;
             }
+            if (entityManager != null) {
+                entityManager.clear();
+            }
             page++;
         } while (slice.hasNext());
 
-        return new AuditIntegrityReport(true, verifiedCount, null, STATUS_VALID);
+        AuditIntegrityReport validReport = new AuditIntegrityReport(true, verifiedCount, null, STATUS_VALID);
+        this.cachedIntegrity = new CachedIntegritySnapshot(validReport, verifiedCount, auditHelper.now());
+        return validReport;
     }
 
     @Override
     @Transactional(readOnly = true)
     public AuditSummaryResponse getSummary() {
         TrialBalanceSnapshot tb = trialBalanceProvider.snapshot();
-        AuditIntegrityReport integrity = verifyIntegrity();
+        long eventCount = repository.count();
+        AuditIntegrityReport integrity = resolveIntegrityForSummary(eventCount);
 
         long leftSide = Math.addExact(tb.totalAssetBalancePaise(), tb.totalExpenseBalancePaise());
         long rightSide = Math.addExact(
@@ -286,9 +306,21 @@ class AuditChainService implements AuditRecorder, AuditFacade {
                 tb.totalEquityBalancePaise(),
                 tb.totalClearingBalancePaise(),
                 leftSide == rightSide,
-                repository.count(),
+                eventCount,
                 integrity.valid()
         );
+    }
+
+    private AuditIntegrityReport resolveIntegrityForSummary(long currentCount) {
+        CachedIntegritySnapshot snapshot = this.cachedIntegrity;
+        Instant now = auditHelper.now();
+        if (snapshot != null
+                && snapshot.report().valid()
+                && snapshot.totalCount() == currentCount
+                && !now.isAfter(snapshot.cachedAt().plusSeconds(SUMMARY_CACHE_TTL_SECONDS))) {
+            return snapshot.report();
+        }
+        return verifyIntegrity();
     }
 
     String computeRecordHash(

@@ -198,6 +198,16 @@ class LedgerService implements LedgerFacade {
     @Override
     @Transactional
     public JournalEntryResponse reverseJournal(UUID originalJournalId, String reason, String idempotencyKey) {
+        return reverseJournal(originalJournalId, reason, idempotencyKey, null);
+    }
+
+    @Override
+    @Transactional
+    public JournalEntryResponse reverseJournal(
+            UUID originalJournalId,
+            String reason,
+            String idempotencyKey,
+            String secondApprover) {
         if (originalJournalId == null) {
             throw new IllegalArgumentException("originalJournalId must not be null");
         }
@@ -247,6 +257,28 @@ class LedgerService implements LedgerFacade {
                     "Two-person separation violation: actor '" + normalizedActor
                             + "' cannot reverse journal entry created by the same actor"
             );
+        }
+        String normalizedSecondApprover = (secondApprover != null && !secondApprover.isBlank())
+                ? secondApprover.trim()
+                : null;
+        if (originalEntry.getEntryType() == EntryType.ADJUSTMENT && normalizedSecondApprover == null) {
+            throw new BusinessRuleViolationException(
+                    "Two-actor reversal required: reversing an ADJUSTMENT journal requires a distinct second approver via approvedBy or X-Second-Approver"
+            );
+        }
+        if (normalizedSecondApprover != null) {
+            if (normalizedSecondApprover.equalsIgnoreCase(normalizedActor)) {
+                throw new BusinessRuleViolationException(
+                        "Two-person separation violation: second approver '" + normalizedSecondApprover
+                                + "' must be distinct from reversing actor '" + normalizedActor + "'"
+                );
+            }
+            if (!originalCreator.isEmpty() && normalizedSecondApprover.equalsIgnoreCase(originalCreator)) {
+                throw new BusinessRuleViolationException(
+                        "Two-person separation violation: second approver '" + normalizedSecondApprover
+                                + "' must be distinct from original journal creator '" + originalCreator + "'"
+                );
+            }
         }
 
         List<JournalPostingEntity> originalPostings =
