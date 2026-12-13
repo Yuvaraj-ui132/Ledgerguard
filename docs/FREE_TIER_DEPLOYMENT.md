@@ -9,16 +9,16 @@ This guide walks through deploying **LedgerGuard** end-to-end on 100% free-tier 
 | Component | Managed Free-Tier Service | Key Configuration |
 | :--- | :--- | :--- |
 | **Application Runtime** | Render Free Web Service (`render.yaml`, Docker) | Multi-stage `Dockerfile` (`eclipse-temurin:21-jre-jammy`, non-root user `ledgerguard`), `/actuator/health` |
-| **Ledger + RAG Database** | Neon PostgreSQL 16 (Free Tier) | `pgvector` HNSW cosine index (`V9` migration) + HikariCP `maximum-pool-size: 5` (`application-prod.yml`) |
+| **Ledger + RAG Database** | Neon PostgreSQL 16 (Free Tier) | `pgvector` HNSW cosine index (`V9` migration) + HikariCP `maximum-pool-size: 5` (`application-cloud.yml` / `application-prod.yml`) |
 | **Event Outbox Broker** | Upstash Serverless Kafka (Free Tier) | `SASL_SSL` + `SCRAM-SHA-256` via standard Spring Boot Kafka env vars (optional `InMemoryOutboxTransport` fallback) |
-| **Break Triage Copilot** | Deterministic Offline Engine + Optional Gemini/OpenAI | All 5 deterministic guardrails + PII redaction operate cleanly without any paid LLM key |
+| **Break Triage Copilot** | Deterministic Offline Engine + Optional Gemini/OpenAI | Deterministic guardrails + PII redaction operate cleanly without any paid LLM key |
 
 ---
 
 ## 1. Provision Neon PostgreSQL (Free Tier + `pgvector`)
 
 1. Create a free Neon project (**PostgreSQL 16**) and database named `ledgerguard`.
-2. Open the **Neon SQL Editor** and ensure the `pgvector` extension is enabled (Flyway `V9__resolved_break_memories.sql` also runs this idempotently):
+2. Open the **Neon SQL Editor** and ensure the `pgvector` extension is enabled (Flyway `V9__init_pgvector_break_memory.sql` also runs this idempotently):
    ```sql
    CREATE EXTENSION IF NOT EXISTS vector;
    ```
@@ -65,7 +65,7 @@ If left disabled (`LEDGERGUARD_OUTBOX_KAFKA_ENABLED=false`), LedgerGuard's trans
 ### Alternative: Koyeb Free Nano (`0.1 vCPU / 512MB`)
 If deploying on **Koyeb**:
 - Select **Docker** buildpack (`Dockerfile`), HTTP port `8080`, health check `/actuator/health`, and set the exact same environment variables from `.env.example` / `render.yaml`.
-- Notice `Dockerfile` caps heap automatically via `-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0`, fitting comfortably within `512MB` containers.
+- Notice `Dockerfile` pins explicit `512 MB`-friendly JVM heap/metaspace limits (`-XX:+UseContainerSupport -Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m`).
 
 ---
 
@@ -74,7 +74,7 @@ If deploying on **Koyeb**:
 When `SPRING_PROFILES_ACTIVE=cloud` (or `prod`) is active:
 - **Dev endpoints are disabled:** `DevAuthController` (`POST /api/v1/dev/token`) and `DevDemoController` (`POST /api/v1/dev/seed-demo`) are annotated with `@Profile({"local", "dev", "test"})` and `ledgerguard.security.dev-auth-enabled=true` opt-in (`application-cloud.yml` explicitly sets `dev-auth-enabled: false`), and `SecurityConfig` leaves `/api/v1/dev/**` unpermitted—meaning unauthenticated token minting is completely disabled outside local/dev/test opt-in environments.
 - **Fail-Closed Distinct Secrets Enforced:** `application-cloud.yml` and `application-prod.yml` require both `JWT_SECRET` (at least 32 bytes for HS256) and a distinct `AUDIT_HMAC_SECRET` (at least 32 bytes for keyed audit-chain HMAC-SHA256). Startup fails closed with `IllegalStateException` if either secret is missing, placeholder, `< 32` bytes, or identical to the other.
-- **Database Role Hardening Note:** For production PostgreSQL deployments, use a dedicated non-superuser runtime role (without DDL/trigger-bypass privileges) rather than the migration/schema owner so `BEFORE UPDATE OR DELETE OR TRUNCATE` triggers on `journal_entries`, `journal_postings`, and `audit_chain_events` remain non-bypassable at runtime.
+- **Database Role Hardening Note:** For production PostgreSQL deployments, use a dedicated non-owner runtime role (without DDL/trigger-disable privileges) separate from the migration/schema owner so `BEFORE UPDATE OR DELETE OR TRUNCATE` triggers on `journal_entries`, `journal_postings`, and `audit_chain_events` cannot be disabled at runtime (note: this prevents trigger bypass, not direct `INSERT`/`UPDATE` abuse by roles holding the app's table grants).
 
 ### Minting a Scoped Demo JWT Offline for the Ops Command Center UI
 
