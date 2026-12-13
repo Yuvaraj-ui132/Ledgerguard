@@ -124,12 +124,12 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
 
 ---
 
-### Step 5 (`4:15 – 5:00`) — Keyed HMAC-SHA256 Audit Chain, Micrometer Telemetry & Swagger UI (`Tab 4`)
+### Step 5 (`4:15 – 5:00`) — `4. SHA-256 Audit Chain & Outbox DLQ`, Micrometer Telemetry & Swagger UI (`Tab 4`)
 
 **Goal:** Verify cryptographic tamper-evidence across every ledger and approval mutation, inspect live SRE telemetry, and review OpenAPI contracts (`local`/`dev`).
 
 1. In the top **Persona Switcher**, click **`Auditor`** (`audit.carol`) *(or **`Admin`** `admin.dave` if you also want to inspect/replay the Outbox DLQ)*.
-2. Click tab **`4. Audit Chain & Outbox DLQ`** (`tab-audit`).
+2. Click tab **`4. SHA-256 Audit Chain & Outbox DLQ`** (`tab-audit`).
 3. Under **Live Micrometer Domain Telemetry** (`#telemetry-metrics-panel`), click **`Refresh Metrics`** to view live Actuator counts populated during Steps 1–4:
    - `Journals Posted` (`ledgerguard.ledger.journals.posted`)
    - `Payments Processed` (`ledgerguard.ingestion.payments`)
@@ -137,9 +137,9 @@ The header bar lets you switch authenticated JWT identities (`POST /api/v1/dev/t
    - `AI Triage Runs` (`ledgerguard.triage.decisions`)
    - `Checker Decisions` (`ledgerguard.approvals.decisions`)
    - `DLQ Replays` (`ledgerguard.outbox.dlq.replays`)
-4. Under **Tamper-Evident Audit Chain & Integrity Verifier** (`#audit-chain-panel`):
+4. Under **SHA-256 Tamper-Evident Audit Chain & Integrity Verifier** (`#audit-chain-panel`):
    - Inspect sequential `Seq #`, `Actor`, `Prev Hash`, and `Entry Hash` columns.
-   - Click **`Verify Integrity`** (`GET /api/v1/audit/verify-integrity`, verifying the keyed **HMAC-SHA256** chain) and confirm the emerald badge updates to **`CHAIN INTACT (N entries verified)`**.
+   - Click **`Verify SHA-256 Chain`** (`GET /api/v1/audit/verify-integrity`, verifying the keyed **HMAC-SHA256** chain in the backend) and confirm the emerald badge updates to **`CHAIN INTACT (N entries verified)`**.
 5. Under **Transactional Outbox Dead-Letter Queue (DLQ) & Admin Replay** (`#outbox-dlq-panel`):
    - Switch to **`Admin`** (`admin.dave`) if viewing as `audit.carol`; confirm **`0 Dead-Lettered`** (or replay any dead-lettered event via **`Replay Event`**).
 6. Click **`API Docs (Swagger)`** (`/swagger-ui.html`) in the top header bar to inspect the OpenAPI 3 specification and `bearerAuth` JWT security scheme (`GET /v3/api-docs`).
