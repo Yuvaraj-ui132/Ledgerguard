@@ -101,6 +101,34 @@ docker compose up --build
 - **Interactive Swagger UI (OpenAPI 3 + `bearerAuth`):** `http://localhost:8080/swagger-ui.html`
 - **Actuator Health Probe:** `http://localhost:8080/actuator/health`
 
+### Run as a service
+
+Consume a released LedgerGuard image from GitHub Container Registry (see [`docs/INTEGRATION.md`](docs/INTEGRATION.md) for the full API, auth, and outbox contract):
+
+```bash
+docker run -d --name ledgerguard \
+  -p 8080:8080 \
+  -e SPRING_PROFILES_ACTIVE=cloud \
+  -e SPRING_DATASOURCE_URL \
+  -e SPRING_DATASOURCE_USERNAME \
+  -e SPRING_DATASOURCE_PASSWORD \
+  -e JWT_SECRET \
+  -e AUDIT_HMAC_SECRET \
+  -e LEDGERGUARD_SECURITY_JWT_ISSUER \
+  -e KAFKA_ENABLED \
+  -e SPRING_KAFKA_BOOTSTRAP_SERVERS \
+  -e LEDGERGUARD_OUTBOX_TOPIC \
+  ghcr.io/yuvaraj-ui132/ledgerguard:<version>
+```
+
+Required environment variables (names only; supply via your secret manager or `.env`, never commit values):
+
+- `SPRING_PROFILES_ACTIVE` (use `cloud` or `prod` outside local dev)
+- `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`
+- `JWT_SECRET` (or `LEDGERGUARD_SECURITY_JWT_SECRET`) — at least 32 bytes, non-placeholder
+- `AUDIT_HMAC_SECRET` (or `LEDGERGUARD_AUDIT_HMAC_SECRET`) — at least 32 bytes, distinct from `JWT_SECRET`
+- Optional: `PORT`, `LEDGERGUARD_SECURITY_JWT_ISSUER`, `KAFKA_ENABLED` (`LEDGERGUARD_OUTBOX_KAFKA_ENABLED`), `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `LEDGERGUARD_OUTBOX_TOPIC`
+
 ### 2. Automated Verification Suites
 
 **Fast non-Docker suite** (**142 tests across 41 `*Test`/`*Tests` classes**, verified in green CI run [`49121433844`](https://github.com/Yuvaraj-ui132/Ledgerguard/actions/runs/49121433844), including Spring Modulith boundary verification, CSP-hardened + `data-*` delegated console verification, strict JWT `iss` claim validation & distinct fail-closed `JWT_SECRET`/`AUDIT_HMAC_SECRET` startup checks, opt-in `dev-auth-enabled` & Swagger prod lockouts, `ADMIN`-only `allowOverdraft=true` creation, `<= 100` posting & `<= 2,000`-char description/narration bounds, strict `PAYMENT`-only journal & `DEBIT`/`CREDIT` payment account-type allowlist guards, `ADJ-`/`REV-` prefix reservation, authenticated two-step journal reversal approve (`> ₹5,000` `SENIOR_CHECKER` gate) / reject separation, summary-only outbox batch payloads, conditional `OutboxRelayScheduler` toggle, strict `allowed-providers` normalization, matched-settlement break reopening on journal reversal, unblocked original breaks + `dismiss-duplicate` workflow + cross-currency adjustment guards, explicit `DEMO_SETTLEMENT_CLEARING` / `DEMO_GATEWAY_FEE_EXPENSE` / `SUSPENSE-CLEARING` configured triage account enforcement & `WRITE_OFF_VARIANCE` block, keyed HMAC-SHA256 audit chain + `EntityManager.clear()` paged verification, API rate limiting, CSV/JSON/tolerance/currency/`V13`–`V16` boundaries, expanded UPI/PAN/19-digit PII redaction & AI guardrails, two-person Maker-Checker escalation, `.env.example`/Compose/40-char SHA-pinned CI checks, and full E2E lifecycle regression):
