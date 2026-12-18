@@ -127,7 +127,9 @@ Required environment variables (names only; supply via your secret manager or `.
 - `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`
 - `JWT_SECRET` (or `LEDGERGUARD_SECURITY_JWT_SECRET`) — at least 32 bytes, non-placeholder
 - `AUDIT_HMAC_SECRET` (or `LEDGERGUARD_AUDIT_HMAC_SECRET`) — at least 32 bytes, distinct from `JWT_SECRET`
-- Optional: `PORT`, `LEDGERGUARD_SECURITY_JWT_ISSUER`, `KAFKA_ENABLED` (`LEDGERGUARD_OUTBOX_KAFKA_ENABLED`), `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `LEDGERGUARD_OUTBOX_TOPIC`
+- Optional: `PORT`, `LEDGERGUARD_SECURITY_JWT_ISSUER`, `KAFKA_ENABLED` (`LEDGERGUARD_OUTBOX_KAFKA_ENABLED`), `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `LEDGERGUARD_OUTBOX_TOPIC`, `JAVA_OPTS`
+
+**Memory & `JAVA_OPTS`:** The image defaults to `-XX:+UseContainerSupport -Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=256m -Djava.security.egd=file:/dev/./urandom` (heap + metaspace + native/thread overhead requires roughly `640–768 MB` of container memory). To tune heap or metaspace for your host, pass `-e JAVA_OPTS="..."` to `docker run`.
 
 ### 2. Automated Verification Suites
 
@@ -176,7 +178,7 @@ LedgerGuard embeds a zero-build, zero-CDN 4-tab **Operations & Audit Command Cen
 
 ## Cloud Deployment (`cloud` Profile)
 
-LedgerGuard ships with a hardened multi-stage [`Dockerfile`](Dockerfile) tuned for `512 MB` containers (`-Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=96m`, dynamic `-Dserver.port=${PORT:-8080}`), a Render blueprint ([`render.yaml`](render.yaml)), and [`application-cloud.yml`](src/main/resources/application-cloud.yml) + [`application-prod.yml`](src/main/resources/application-prod.yml). Full provisioning steps for Render + Neon PostgreSQL (`pgvector`) + optional Upstash Kafka are detailed in [`docs/FREE_TIER_DEPLOYMENT.md`](docs/FREE_TIER_DEPLOYMENT.md).
+LedgerGuard ships with a hardened multi-stage [`Dockerfile`](Dockerfile) (`-Xmx320m -Xms128m -XX:+UseSerialGC -XX:MaxMetaspaceSize=256m`, dynamic `-Dserver.port=${PORT:-8080}`), a Render blueprint ([`render.yaml`](render.yaml)), and [`application-cloud.yml`](src/main/resources/application-cloud.yml) + [`application-prod.yml`](src/main/resources/application-prod.yml). Full provisioning steps for Render + Neon PostgreSQL (`pgvector`) + optional Upstash Kafka are detailed in [`docs/FREE_TIER_DEPLOYMENT.md`](docs/FREE_TIER_DEPLOYMENT.md).
 
 | Environment Variable | Profile Behavior / Default | Purpose |
 | :--- | :--- | :--- |
